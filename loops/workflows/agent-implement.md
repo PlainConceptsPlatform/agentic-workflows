@@ -60,6 +60,13 @@ env:
   # is parked for a person, not flagged stalled, and not repeated. It used to read as "produced
   # nothing", lost the reason and spent the retry budget on it (#517). The reason follows it.
   REPORTED_INCOMPLETE_COMMENT: "The implementation stopped and reported why, quoted below. A retry would stop for the same reason, so the issue is parked for a person: it keeps `review`, loses `implement` and is not flagged for a retry. Fix what the reason names, then label it `implement` again."
+  # A stop whose reason is the sandbox's network, not the story: a name that did not resolve, a
+  # registry the run could not reach. Hermes #145 wrote and verified its tests and then stopped on
+  # "corepack is blocked from the network (EAI_AGAIN registry.npmjs.org)"; parked as a verdict, it
+  # waited for a person over a DNS failure that had cleared within the hour. Matched, case-blind,
+  # against the agent's own reason. One line: gh-aw joins a multi-line env value.
+  ENVIRONMENT_STOP_PATTERN: "EAI_AGAIN|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|getaddrinfo|blocked from the network|no network access|network is unreachable|could not resolve host"
+  ENVIRONMENT_INCOMPLETE_COMMENT: "The implementation stopped on its environment, not on the story: the reason quoted below names a network failure inside the run's sandbox. The issue keeps `implement` and is flagged `stalled`, so housekeeping retries it once the network is back."
   # Said when the agent DID write the code and the push failed. gh-aw pushes through the GraphQL
   # signed-commits API, which rebases onto the current parent, so a `main` that moved under a long
   # run conflicts; gh-aw keeps the work by filing the patch as an issue rather than dropping it,
@@ -539,6 +546,7 @@ jobs:
         if: needs.safe_outputs.outputs.created_pr_number == '' && !contains(needs.agent.outputs.output_types, 'create_pull_request') && !contains(needs.agent.outputs.output_types, 'noop') && needs.agent.outputs.has_patch != 'true'
         env:
           OUTPUT_FILE: ${{ steps.reported_output.outputs.output-file }}
+          ENVIRONMENT_STOP_PATTERN: ${{ env.ENVIRONMENT_STOP_PATTERN }}
         run: |
           set -euo pipefail
           if [ -z "$OUTPUT_FILE" ] || [ ! -f "$OUTPUT_FILE" ] \
@@ -549,6 +557,11 @@ jobs:
           reason=$(jq -r '[.items[]? | select(.type == "report_incomplete") | (.reason // "" | tostring)
             | select(test("[^[:space:]]"))] | unique | join("\n\n")' "$OUTPUT_FILE")
           [ -n "$reason" ] || reason="(the agent gave no reason)"
+          environment=false
+          if [ -n "${ENVIRONMENT_STOP_PATTERN:-}" ] && grep -qiE "$ENVIRONMENT_STOP_PATTERN" <<<"$reason"; then
+            environment=true
+          fi
+          echo "environment=$environment" >> "$GITHUB_OUTPUT"
           # Quoted, and capped well under a comment's size limit.
           quoted=$(printf '%s\n' "${reason:0:6000}" | sed 's/^/> /')
           delimiter="REASON_$(openssl rand -hex 8)"
@@ -567,8 +580,10 @@ jobs:
           issue-number: ${{ inputs.issue-number }}
           labels: |-
             ${{ env.REVIEW_LABEL }}
+            ${{ steps.reported.outputs.environment == 'true' && env.STALLED_LABEL || '' }}
+      # An environment stop keeps it: housekeeping retries by the work label.
       - name: Take the implement label off an issue the agent stopped on
-        if: steps.reported.outputs.incomplete == 'true'
+        if: steps.reported.outputs.incomplete == 'true' && steps.reported.outputs.environment != 'true'
         uses: ./.github/actions/remove-issue-labels
         with:
           token: ${{ steps.app-token.outputs.token }}
@@ -582,7 +597,7 @@ jobs:
           issue-number: ${{ inputs.issue-number }}
           body: |
             ${{ env.IMPLEMENT_MARKER }}
-            ${{ env.REPORTED_INCOMPLETE_COMMENT }}
+            ${{ steps.reported.outputs.environment == 'true' && env.ENVIRONMENT_INCOMPLETE_COMMENT || env.REPORTED_INCOMPLETE_COMMENT }}
 
             ${{ steps.reported.outputs.reason }}
 
