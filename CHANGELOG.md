@@ -2,6 +2,19 @@
 
 Releases of `@plainconceptsplatform/workflows`. Earlier versions are described in their GitHub Releases and commit messages.
 
+## 1.37.0
+
+### Fixed
+
+- **An implement run that stopped on its sandbox's network is retried, not parked for a person.** When the agent stops with `report_incomplete`, its reason is taken as a verdict on the story: the issue gets `review`, loses `implement` and waits. Hermes #145 wrote and verified its tests, then stopped because "corepack is blocked from the network (EAI_AGAIN registry.npmjs.org)", a DNS failure inside the sandbox that cleared within the hour, and it has waited for a person since 2026-11-23.
+  - The reason is now matched, case-blind, against `ENVIRONMENT_STOP_PATTERN` (new in `agent-implement.md`'s `env:`; `EAI_AGAIN`, `ENOTFOUND`, `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `getaddrinfo`, "could not resolve host" and similar).
+  - A match keeps `implement`, adds `stalled` next to `review`, and says the stop was the environment's. Housekeeping then retries it like any machine failure, and after the budget in the weekly slow lane (1.36.0).
+  - Any other reason is still a verdict and parks as before. Empty the pattern to treat every stop as one.
+
+Only two such stops were found in the four consumers (Bots #1748, Hermes #145, 22–23 November), so the sandbox's own network setup is unchanged.
+
+Consumers take it with `workflows update` and a recompile.
+
 ## 1.36.0
 
 ### Fixed

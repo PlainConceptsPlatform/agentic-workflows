@@ -3410,6 +3410,30 @@ for route in refine implement triage apply-review; do
 done
 if [ "$PREFLIGHT_OK" -eq 1 ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
 
+echo "── A stop on the sandbox's network is retried, not parked ───────────────"
+
+# Hermes #145 wrote and verified its tests, then stopped on a DNS failure inside the sandbox and was
+# parked for a person as if that were a verdict on the story. The pattern is the worker's own.
+IMPL_MD="${WORKFLOWS_DIR}/agent-implement.md"
+if [ -f "$IMPL_MD" ]; then
+  env_pattern=$(sed -n 's/^  ENVIRONMENT_STOP_PATTERN: "\(.*\)"$/\1/p' "$IMPL_MD")
+  env_stop() { if [ -n "$env_pattern" ] && grep -qiE "$env_pattern" <<<"$1"; then echo true; else echo false; fi; }
+  assert "a DNS failure in the sandbox is an environment stop" true \
+    "$(env_stop 'pnpm is unavailable in this sandbox -- corepack is blocked from the network (EAI_AGAIN registry.npmjs.org)')"
+  assert "an unreachable host is an environment stop" true "$(env_stop 'curl: (6) Could not resolve host: api.nuget.org')"
+  assert "a gate refusing the change is the agent's verdict" false \
+    "$(env_stop 'check-diff fails the test on the test-budget: 262 test lines / budget 40')"
+  assert "a story that needs a decision is the agent's verdict" false \
+    "$(env_stop 'The issue forbids source changes and the acceptance criteria contradict each other')"
+  if grep -qF "steps.reported.outputs.environment == 'true' && env.STALLED_LABEL" "$IMPL_MD" &&
+    grep -qF "steps.reported.outputs.incomplete == 'true' && steps.reported.outputs.environment != 'true'" "$IMPL_MD"; then
+    PASS=$((PASS + 1))
+  else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: an environment stop in implement is not flagged stalled with its implement label kept" >&2
+  fi
+fi
+
 echo "── Ways a run ends with nothing ──────────────────────────────────────────"
 
 # A run can end without a pull request in five ways and they need different answers. One sentence
@@ -3469,7 +3493,10 @@ if worker_installed implement; then
   # on the issue, the issue is parked for a person without `stalled`, and neither the empty-run
   # retry nor the produced-nothing message fires for it.
   reported_block=$(awk "/name: Say why the agent stopped/{found=1} found{print} found && /View this workflow run/{exit}" "$IMPLEMENT_WORKER_MD")
-  park_block=$(awk "/name: Park an issue the agent stopped on/{found=1} found{print} found && /REVIEW_LABEL/{exit}" "$IMPLEMENT_WORKER_MD")
+  # The one exception is a stop on the sandbox's network, which is flagged stalled only through
+  # its own condition; the lines that carry it are left out of this check.
+  park_block=$(awk "/name: Park an issue the agent stopped on/{found=1; print; next} found && /- name:/{exit} found{print}" "$IMPLEMENT_WORKER_MD" |
+    grep -vF "steps.reported.outputs.environment == 'true' && env.STALLED_LABEL")
   if [ -z "$reported_block" ] || ! printf '%s' "$reported_block" | grep -qF 'steps.reported.outputs.reason'; then
     ENDINGS_OK=0
     echo "FAIL: implement does not post the reason the agent gave with report_incomplete" >&2
