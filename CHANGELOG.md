@@ -2,6 +2,16 @@
 
 Releases of `@plainconceptsplatform/workflows`. Earlier versions are described in their GitHub Releases and commit messages.
 
+## 1.39.0
+
+### Added
+
+- **The digest says how much of the work needed nobody.** A new "Autonomy, last 14 days" section counts the stories closed as completed in the window and how many went from opened to closed with no person after their first hour. The first hour is the author writing and labelling the issue, the one step meant to need them. After it, a person counts when they comment, label, assign, close or merge, and so does the machine asking for one (a `review` label added by anyone). The section also breaks down which of those happened. The gate's auto-merge rate only ever measured the last step.
+  - Reports, digests and issues a bot opened are left out, and at most 100 stories are read per sweep, one timeline call each.
+  - Measured on Odyssey at release: 27% of 22 closed stories needed nobody. In 13 the machine asked for a person, in 9 a person labelled, closed or merged, and in 2 a person commented.
+
+Consumers take it with `workflows update`.
+
 ## 1.38.0
 
 ### Fixed

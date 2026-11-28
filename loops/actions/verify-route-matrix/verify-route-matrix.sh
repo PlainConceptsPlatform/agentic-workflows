@@ -4070,6 +4070,15 @@ if [ -f "$HK_YML" ] && [ -f "$HK_WF_YML" ]; then
     fi
   fi
   if [ "$LEFT_OK" -eq 1 ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
+  # The number the loops exist to raise: closed stories that needed nobody after their first hour.
+  # A machine's `review` counts as needing a person, and the machine's own records are left out.
+  if grep -qF 'autonomySection()' "$HK_YML" && grep -qF "event.label?.name === 'review'" "$HK_YML" &&
+    grep -qF "closed.state_reason !== 'completed'" "$HK_YML" && grep -qF 'AUTONOMY_LIMIT' "$HK_YML"; then
+    PASS=$((PASS + 1))
+  else
+    FAIL=$((FAIL + 1))
+    echo "FAIL: the digest no longer reports how many closed stories needed nobody" >&2
+  fi
 fi
 TRAIN_SH_HB="${HERE}/../merge-train/merge-train.sh"
 if [ -f "$HK_YML" ] && [ -f "$TRAIN_SH_HB" ]; then
