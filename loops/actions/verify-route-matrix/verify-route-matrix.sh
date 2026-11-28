@@ -4047,12 +4047,15 @@ APP_ERRORS_YML="${HERE}/../../templates/agentics/agentics-app-errors.yml"
 if [ -f "$HK_YML" ] && [ -f "$HK_WF_YML" ]; then
   LEFT_OK=1
   grep -qF "closing a fallback issue, its story" "$HK_YML" || { LEFT_OK=0; echo "FAIL: housekeeping no longer closes a fallback issue whose story is closed" >&2; }
-  grep -qF "<!-- unattended-report:" "$HK_YML" && grep -qF 'report-close-days: ${{ env.HOUSEKEEPING_REPORT_CLOSE_DAYS }}' "$HK_WF_YML" ||
-    { LEFT_OK=0; echo "FAIL: housekeeping no longer closes old unattended reports, or the knob does not reach it" >&2; }
-  grep -qF 'digest-notify: ${{ env.HOUSEKEEPING_DIGEST_NOTIFY }}' "$HK_WF_YML" && grep -qF 'new item(s) need a person' "$HK_YML" ||
-    { LEFT_OK=0; echo "FAIL: the digest no longer mentions the people in HOUSEKEEPING_DIGEST_NOTIFY when it gains items" >&2; }
-  [ "$(sed -n '/^safe-outputs:/,/^---/p' "${WORKFLOWS_DIR}/shared/platform-defaults.md" | grep -c 'report-as-issue: false')" = 1 ] ||
-    { LEFT_OK=0; echo "FAIL: shared/platform-defaults.md no longer turns off gh-aw's no-op tracker issue" >&2; }
+  if ! grep -qF "<!-- unattended-report:" "$HK_YML" || ! grep -qF 'report-close-days: ${{ env.HOUSEKEEPING_REPORT_CLOSE_DAYS }}' "$HK_WF_YML"; then
+    LEFT_OK=0; echo "FAIL: housekeeping no longer closes old unattended reports, or the knob does not reach it" >&2
+  fi
+  if ! grep -qF 'digest-notify: ${{ env.HOUSEKEEPING_DIGEST_NOTIFY }}' "$HK_WF_YML" || ! grep -qF 'new item(s) need a person' "$HK_YML"; then
+    LEFT_OK=0; echo "FAIL: the digest no longer mentions the people in HOUSEKEEPING_DIGEST_NOTIFY when it gains items" >&2
+  fi
+  if [ "$(sed -n '/^safe-outputs:/,/^---/p' "${WORKFLOWS_DIR}/shared/platform-defaults.md" | grep -c 'report-as-issue: false')" != 1 ]; then
+    LEFT_OK=0; echo "FAIL: shared/platform-defaults.md no longer turns off gh-aw's no-op tracker issue" >&2
+  fi
   # A worker with a noop block of its own replaces the shared one, so it must restate the opt-out.
   for worker_md in "${WORKFLOWS_DIR}"/agent-*.md; do
     if sed -n '/^safe-outputs:/,/^[a-z]/p' "$worker_md" | grep -qE '^  noop:' &&
@@ -4061,9 +4064,10 @@ if [ -f "$HK_YML" ] && [ -f "$HK_WF_YML" ]; then
     fi
   done
   if [ -f "$APP_ERRORS_YML" ]; then
-    grep -qF '<!-- app-errors-login -->' "$APP_ERRORS_YML" && grep -qF "steps.login.outcome == 'success'" "$APP_ERRORS_YML" &&
-      [ "$(awk '/name: Azure login \(OIDC\)/{f=1} f&&/continue-on-error: true/{print "yes"; exit} f&&/uses:/{exit}' "$APP_ERRORS_YML")" = yes ] ||
-      { LEFT_OK=0; echo "FAIL: a refused Azure login fails App Errors instead of being reported once and skipped" >&2; }
+    if ! grep -qF '<!-- app-errors-login -->' "$APP_ERRORS_YML" || ! grep -qF "steps.login.outcome == 'success'" "$APP_ERRORS_YML" ||
+      [ "$(awk '/name: Azure login \(OIDC\)/{f=1} f&&/continue-on-error: true/{print "yes"; exit} f&&/uses:/{exit}' "$APP_ERRORS_YML")" != yes ]; then
+      LEFT_OK=0; echo "FAIL: a refused Azure login fails App Errors instead of being reported once and skipped" >&2
+    fi
   fi
   if [ "$LEFT_OK" -eq 1 ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
 fi
