@@ -716,7 +716,45 @@ runs:
             }
           }
 
-          // 5b. Leftovers that wait for a person with nothing for them to do.
+          // 5c. Autonomy: of the stories closed in the window, how many went from opened to closed
+          // with no person after the first hour. The first hour is the author writing and labelling
+          // it, which is the one step meant to need them. After it, a person counts when they
+          // comment, change labels, assign, close or merge, and the machine asking for one counts
+          // too (a `review` label added by anyone). This is the number the loops exist to raise;
+          // the gate's auto-merge rate only covers the last step of it.
+          const autonomy = { total: 0, alone: 0, asked: 0, spoke: 0, acted: 0 };
+          const AUTONOMY_LIMIT = 100;
+          for (const closed of await github.paginate(github.rest.issues.listForRepo, {
+            ...context.repo, state: 'closed', sort: 'updated', direction: 'desc', since: new Date(Date.now() - metricsWindowMs).toISOString(), per_page: 100,
+          })) {
+            if (autonomy.total >= AUTONOMY_LIMIT) break;
+            if (closed.pull_request || closed.state_reason !== 'completed' || !closed.closed_at) continue;
+            if (age(closed.closed_at) > metricsWindowMs) continue;
+            // Stories only: the machine's own records and reports are not work anyone asked for.
+            const body = closed.body ?? '';
+            if (body.includes(DIGEST_MARKER) || body.includes('<!-- unattended-report:') || isBot(closed.user?.login ?? '')) continue;
+            const settled = new Date(closed.created_at).getTime() + 3600000;
+            const events = await github.paginate(github.rest.issues.listEventsForTimeline, {
+              ...context.repo, issue_number: closed.number, per_page: 100,
+            }).catch(() => null);
+            if (!events) continue;
+            autonomy.total += 1;
+            let asked = false, spoke = false, acted = false;
+            for (const event of events) {
+              const who = event.actor?.login ?? event.user?.login ?? '';
+              const at = new Date(event.created_at ?? event.submitted_at ?? 0).getTime();
+              if (event.event === 'labeled' && event.label?.name === 'review') asked = true;
+              if (!who || isBot(who) || at < settled) continue;
+              if (event.event === 'commented') spoke = true;
+              if (['labeled', 'unlabeled', 'assigned', 'closed', 'reopened', 'merged'].includes(event.event)) acted = true;
+            }
+            if (asked) autonomy.asked += 1;
+            if (spoke) autonomy.spoke += 1;
+            if (acted) autonomy.acted += 1;
+            if (!asked && !spoke && !acted) autonomy.alone += 1;
+          }
+
+          // 5d. Leftovers that wait for a person with nothing for them to do.
           //   A fallback issue: when an implement run's push no longer applied to its base, gh-aw
           //   filed the pull request body as an issue (`agentic-workflows`, titled "[bot] ...") so
           //   the work was not lost. The story was usually implemented again and closed, and the
@@ -819,6 +857,15 @@ runs:
               `**${rate}% auto-merged** (${auto} of ${total} dispositions).\n\n${rows.join('\n')}\n\n` +
               `Auto-merged pull requests later reverted: ${reverted}.\n`;
           };
+          const autonomySection = () => {
+            if (autonomy.total === 0) return '';
+            const rate = Math.round((autonomy.alone / autonomy.total) * 100);
+            return `\n### Autonomy, last ${metricsWindowMs / (24 * 3600000)} days\n\n` +
+              `**${rate}% of closed stories needed nobody** after they were opened (${autonomy.alone} of ${autonomy.total}).\n\n` +
+              `- the machine asked for a person (\`review\`) · ${autonomy.asked}\n` +
+              `- a person commented · ${autonomy.spoke}\n` +
+              `- a person labelled, assigned, closed or merged · ${autonomy.acted}\n`;
+          };
           const body = [
             DIGEST_MARKER,
             `_Updated ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC. This issue is rewritten by the housekeeping job; edits to it are lost._`,
@@ -829,6 +876,7 @@ runs:
             section('Stalled beyond the retry budget', ['retries-exhausted', 'no-work-label']),
             section('Audit reports nobody actioned', ['stale-audit']),
             retryingSection(),
+            autonomySection(),
             gateSection(),
             autoDecided.length === 0 ? '' : `\n### Merged on the review timer, worth a read (${autoDecided.length})\n\n` +
               'Nobody answered the gate\'s human-review verdict in time, so its review stood. Revert any that should not have gone in.\n\n' +
