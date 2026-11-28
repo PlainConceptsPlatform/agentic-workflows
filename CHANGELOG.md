@@ -2,6 +2,20 @@
 
 Releases of `@plainconceptsplatform/workflows`. Earlier versions are described in their GitHub Releases and commit messages.
 
+## 1.38.0
+
+### Fixed
+
+Leftovers that waited for a person with nothing for them to do.
+
+- **A fallback issue closes once its story does.** When an implement run's push no longer applied to its base, gh-aw filed the pull request body as an issue (`agentic-workflows`, "[bot] …") so the work was not lost. The story was then implemented again and closed, and the fallback stayed open: Odyssey #646 and #653 outlived their merged pull requests by days. Housekeeping now closes, as not planned, an open issue that a bot filed with that label and title once the story its body closes (`Closes #N`, escaped or not) is closed. An issue a person opened is never touched.
+- **An unattended report closes after `HOUSEKEEPING_REPORT_CLOSE_DAYS`** (new, default `14`; `0` leaves it open). It is a record of what merged without a person and stays readable once closed. Odyssey #654 carried `needs-human` with nothing left to decide.
+- **gh-aw's "[aw] No-Op Runs" issue is off.** A run that decides there is nothing to do says so in its own run; Numa #887 collected those for nobody. `shared/platform-defaults.md` sets `noop.report-as-issue: false`. `agent-release.md`, whose own `noop:` block replaces the shared one, restates it. The route matrix fails any worker with its own `noop:` block that leaves it out.
+- **A refused Azure login is reported once instead of failing App Errors three times a day.** Numa's app registration was gone and Bots' repository was renamed without a federated credential; every run failed at the login, in a red run nobody opened, and no production error reached an agent. The login now continues on error. A refusal opens one issue (labelled `review`, so it shows in the digest) that names `AADSTS700016` and `AADSTS700213` and the subject the federated credential needs, and the run skips the query. The first run Azure accepts closes the issue.
+- **The digest can tell someone.** It is rewritten in place, and a rewrite notifies nobody. `HOUSEKEEPING_DIGEST_NOTIFY` (new, empty by default) takes GitHub logins; when the digest gains items that need a person, one comment mentions them with just the new items.
+
+Consumers take it with `workflows update` and a recompile. A consumer that installed App Errors takes the new login handling with the template.
+
 ## 1.37.0
 
 ### Fixed

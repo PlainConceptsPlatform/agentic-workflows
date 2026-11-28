@@ -128,17 +128,57 @@ jobs:
           echo "APP_ENV_NAME=${APP_ENV_NAME}" >> "$GITHUB_ENV"
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
+      # A login Azure refuses is the identity's setup, and it refuses the same way three times a
+      # day until an admin fixes it. Failing the job said so only in a red run nobody opened: Numa
+      # and Bots failed every run for days (an app registration gone, a repository renamed without
+      # its federated credential) and no production error reached an agent. It is said once, in
+      # an issue a person sees in the digest, and closed by the first run that signs in.
       - name: Azure login (OIDC)
+        id: login
         if: steps.config.outputs.ready == 'true'
+        continue-on-error: true
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
+      - name: Report or clear a refused Azure login
+        if: steps.config.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OUTCOME: ${{ steps.login.outcome }}
+          ENV_NAME: ${{ github.event.inputs.app-env || 'pre' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          marker="<!-- app-errors-login -->"
+          open=$(gh issue list --repo "$REPO" --state open --search "\"$marker\" in:body" --json number --jq '.[0].number // empty')
+          if [ "$OUTCOME" = success ]; then
+            if [ -n "$open" ]; then
+              gh issue close "$open" --repo "$REPO" --reason completed --comment "Azure accepted the sign-in again: [this run]($RUN_URL) read the workspace."
+            fi
+            exit 0
+          fi
+          echo "::warning::Azure refused the sign-in, so no production errors were read this run. The issue ${open:+#$open }says what to fix."
+          if [ -n "$open" ]; then
+            echo "#$open already reports it."
+            exit 0
+          fi
+          gh label create review --repo "$REPO" --color FBCA04 --description "A person has to decide" >/dev/null 2>&1 || true
+          body="$marker
+          Azure refuses this repository's sign-in, so the App Errors loop reads no production errors and no agent sees them. Nothing in the application is wrong; the identity needs an admin.
+
+          - The identity is the app registration in the \`AZURE_CLIENT_ID\` repository variable, in the tenant \`AZURE_TENANT_ID\`. \`AADSTS700016\` in the run log means it no longer exists there.
+          - \`AADSTS700213\` means it has no federated credential for this repository. It needs one whose subject is \`repo:${REPO}:environment:${ENV_NAME}\`. GitHub may present the ID form, \`repo:<owner>@<id>/<repo>@<id>:environment:${ENV_NAME}\`, which the run log prints in full. A renamed repository needs a new one.
+
+          The loop keeps running and closes this issue on the first run Azure accepts. [The run that found it]($RUN_URL)."
+          gh issue create --repo "$REPO" --title "App Errors cannot sign in to Azure" --label review --body "$(printf '%s\n' "$body" | sed 's/^          //')"
+
       - name: Resolve the workspace
         id: workspace
-        if: steps.config.outputs.ready == 'true'
+        if: steps.config.outputs.ready == 'true' && steps.login.outcome == 'success'
         run: |
           set -euo pipefail
           # The Bicep naming convention, the same line app-deploy-env.yml uses to derive the
@@ -155,6 +195,7 @@ jobs:
           echo "id=${ID}" >> "$GITHUB_OUTPUT"
 
       - uses: ./.github/actions/collect-app-errors
+        if: steps.config.outputs.ready != 'true' || steps.login.outcome == 'success'
         with:
           token: ${{ github.token }}
           workspace-id: ${{ steps.workspace.outputs.id }}

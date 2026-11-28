@@ -33,6 +33,17 @@ inputs:
       count against the budget, so a long outage never parks work for good. "0" waits for a person.
     required: false
     default: '7'
+  report-close-days:
+    description: An unattended report (what a feature delivered without a person) is closed this many days after it was filed. "0" leaves it open.
+    required: false
+    default: '14'
+  digest-notify:
+    description: >-
+      Space-separated GitHub logins mentioned in one comment on the digest when it gains items that
+      need a person. Rewriting the digest notifies nobody, so without this a new item waits until
+      somebody happens to open it. Empty mentions nobody.
+    required: false
+    default: ''
   slow-retries-per-sweep:
     description: The most configuration and slow-lane retries one sweep starts, so a backlog does not flood the fleet.
     required: false
@@ -58,6 +69,8 @@ runs:
         CONFIG_RETRY_HOURS: ${{ inputs.config-retry-hours }}
         SLOW_RETRY_DAYS: ${{ inputs.slow-retry-days }}
         SLOW_RETRIES_PER_SWEEP: ${{ inputs.slow-retries-per-sweep }}
+        REPORT_CLOSE_DAYS: ${{ inputs.report-close-days }}
+        DIGEST_NOTIFY: ${{ inputs.digest-notify }}
         DIGEST_TITLE: ${{ inputs.digest-title }}
         DRY_RUN: ${{ inputs.dry-run }}
       with:
@@ -703,6 +716,49 @@ runs:
             }
           }
 
+          // 5b. Leftovers that wait for a person with nothing for them to do.
+          //   A fallback issue: when an implement run's push no longer applied to its base, gh-aw
+          //   filed the pull request body as an issue (`agentic-workflows`, titled "[bot] ...") so
+          //   the work was not lost. The story was usually implemented again and closed, and the
+          //   fallback stayed open: Odyssey #646 and #653 outlived their merged pull requests by
+          //   days. Closed once the story it names is closed.
+          //   An unattended report: a record of what merged without a person, carrying
+          //   `needs-human` when the gate accepted a judgement call. Worth reading, not worth
+          //   keeping open for ever: closed REPORT_CLOSE_DAYS after it was filed.
+          const reportCloseMs = Number(process.env.REPORT_CLOSE_DAYS || 0) * 86400000;
+          let leftoversClosed = 0;
+          for (const issue of issues) {
+            if (issue.pull_request) continue;
+            const labels = names(issue);
+            const body = issue.body ?? '';
+            if (labels.includes('agentic-workflows') && /^\[bot\] /.test(issue.title) && isBot(issue.user?.login ?? '')) {
+              const story = /(?:close[sd]?|fixe?[sd]?|resolve[sd]?)\s+\\?#(\d+)/i.exec(body)?.[1];
+              if (!story || Number(story) === issue.number) continue;
+              const { data: storyIssue } = await github.rest.issues.get({ ...context.repo, issue_number: Number(story) })
+                .catch((error) => { if (error.status === 404) return { data: null }; throw error; });
+              if (storyIssue?.state !== 'closed') continue;
+              await act(`#${issue.number}: closing a fallback issue, its story #${story} is closed`, async () => {
+                await github.rest.issues.createComment({
+                  ...context.repo, issue_number: issue.number,
+                  body: `${DIGEST_MARKER}\nClosed automatically: gh-aw filed this when an implement run's push no longer applied to its base, and its story #${story} has been closed since.`,
+                });
+                await github.rest.issues.update({ ...context.repo, issue_number: issue.number, state: 'closed', state_reason: 'not_planned' });
+              });
+              leftoversClosed += 1;
+              continue;
+            }
+            if (reportCloseMs > 0 && body.includes('<!-- unattended-report:') && age(issue.created_at) >= reportCloseMs) {
+              await act(`#${issue.number}: closing an unattended report after ${days(reportCloseMs)} days`, async () => {
+                await github.rest.issues.createComment({
+                  ...context.repo, issue_number: issue.number,
+                  body: `${DIGEST_MARKER}\nClosed automatically ${days(reportCloseMs)} days after it was filed. The pull requests it lists stay as they are; reopen it to keep it in view.`,
+                });
+                await github.rest.issues.update({ ...context.repo, issue_number: issue.number, state: 'closed', state_reason: 'completed' });
+              });
+              leftoversClosed += 1;
+            }
+          }
+
           // 6. One digest. Everything above either fixed itself or is listed here, so there is a
           // single place to look instead of four repositories and three label queries.
           // Audit reports nobody actioned. audit-close labels these `stale-audit` once they are
@@ -778,7 +834,7 @@ runs:
               'Nobody answered the gate\'s human-review verdict in time, so its review stood. Revert any that should not have gone in.\n\n' +
               autoDecided.map((p) => `- PR #${p.number} · merged ${p.merged_at.slice(0, 10)} · ${p.title}`).join('\n') + '\n',
             needsHuman.length === 0 ? '\nNothing is waiting on a person right now.\n' : '',
-            `\n---\n\nThis run retried ${retried} stalled issue(s), tried ${slowRetried} parked issue(s) again outside the budget, and made ${planned.length} change(s) in total.`,
+            `\n---\n\nThis run retried ${retried} stalled issue(s), tried ${slowRetried} parked issue(s) again outside the budget, closed ${leftoversClosed} leftover issue(s), and made ${planned.length} change(s) in total.`,
           ].filter(Boolean).join('\n');
 
           if (digestTitle) {
@@ -787,6 +843,14 @@ runs:
             // with a digest that named one.
             const anythingToShow = needsHuman.length + retrying.length;
             const existing = issues.find((i) => !i.pull_request && i.title === digestTitle && (i.body ?? '').includes(DIGEST_MARKER));
+            // The items a person has not been shown yet: the digest is rewritten in place, and a
+            // rewrite notifies nobody, so a new item used to wait until somebody opened it.
+            const previous = existing?.body ?? '';
+            const fresh = needsHuman.map(line).filter((row) => {
+              const ref = /^- ((?:PR )?#\d+) /.exec(row)?.[1];
+              return ref && !previous.includes(`- ${ref} `);
+            });
+            let digestNumber = existing?.number;
             if (existing) {
               if (anythingToShow === 0) {
                 await act(`closing the digest #${existing.number}: nothing is waiting`, () =>
@@ -796,8 +860,17 @@ runs:
                   github.rest.issues.update({ ...context.repo, issue_number: existing.number, body }));
               }
             } else if (anythingToShow > 0) {
-              await act(`opening the digest: ${anythingToShow} item(s)`, () =>
-                github.rest.issues.create({ ...context.repo, title: digestTitle, body }));
+              await act(`opening the digest: ${anythingToShow} item(s)`, async () => {
+                digestNumber = (await github.rest.issues.create({ ...context.repo, title: digestTitle, body })).data.number;
+              });
+            }
+            const notify = (process.env.DIGEST_NOTIFY ?? '').split(/[\s,]+/).filter(Boolean).map((login) => `@${login.replace(/^@/, '')}`);
+            if (notify.length > 0 && fresh.length > 0 && digestNumber) {
+              await act(`mentioning ${notify.join(' ')} on the digest: ${fresh.length} new item(s)`, () =>
+                github.rest.issues.createComment({
+                  ...context.repo, issue_number: digestNumber,
+                  body: `${notify.join(' ')} ${fresh.length} new item(s) need a person:\n\n${fresh.join('\n')}`,
+                }));
             }
           }
 

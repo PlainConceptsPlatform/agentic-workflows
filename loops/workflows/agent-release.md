@@ -129,6 +129,9 @@ safe-outputs:
   threat-detection: false
   noop:
     max: 1
+    # Its own block replaces shared/platform-defaults.md's, so the opt-out is restated here: a
+    # release with nothing to release filed Numa #887, an "[aw] No-Op Runs" issue nobody acts on.
+    report-as-issue: false
 
 # The fleet is two machines, so this clock is also how long a stuck run can hold half of it.
 # 240 went on to every worker at once when the provider was slow, which fixed the deaths and

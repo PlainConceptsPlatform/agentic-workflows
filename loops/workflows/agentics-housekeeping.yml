@@ -42,6 +42,13 @@ env:
   HOUSEKEEPING_CONFIG_RETRY_HOURS: "24"
   HOUSEKEEPING_SLOW_RETRY_DAYS: "7"
   HOUSEKEEPING_SLOW_RETRIES_PER_SWEEP: "3"
+  # An unattended report (what a feature delivered without a person) is closed this many days
+  # after it was filed; "0" leaves it open. A fallback issue gh-aw filed when a push no longer
+  # applied is closed once its story is, whatever this says.
+  HOUSEKEEPING_REPORT_CLOSE_DAYS: "14"
+  # GitHub logins, space-separated, mentioned once on the digest when it gains items that need a
+  # person. The digest is rewritten in place and a rewrite notifies nobody. Empty mentions nobody.
+  HOUSEKEEPING_DIGEST_NOTIFY: ""
   # A bot pull request older than this with no merge-gate verdict at all is reported, never
   # closed: the janitor deletes branches and labels, never someone's work.
   HOUSEKEEPING_STALE_PR_DAYS: "3"
@@ -188,6 +195,8 @@ jobs:
           config-retry-hours: ${{ env.HOUSEKEEPING_CONFIG_RETRY_HOURS }}
           slow-retry-days: ${{ env.HOUSEKEEPING_SLOW_RETRY_DAYS }}
           slow-retries-per-sweep: ${{ env.HOUSEKEEPING_SLOW_RETRIES_PER_SWEEP }}
+          report-close-days: ${{ env.HOUSEKEEPING_REPORT_CLOSE_DAYS }}
+          digest-notify: ${{ env.HOUSEKEEPING_DIGEST_NOTIFY }}
           digest-title: ${{ env.HOUSEKEEPING_DIGEST_TITLE }}
           dry-run: ${{ github.event.inputs.dry-run || 'false' }}
       # Dependabot updates merge here rather than on a cron of their own. API calls only: no pull
