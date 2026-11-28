@@ -424,6 +424,8 @@ no setting of its own: it carries only `UNATTENDED`, for `stack-landed`.
 | `HOUSEKEEPING_CONFIG_RETRY_HOURS` | `24` | how often an issue parked on a configuration failure (a setup step such as the engine secret check refused the repository before the model started) is tried again; such a try costs no model time, so the work restarts once the setup is fixed. `0` waits for a person |
 | `HOUSEKEEPING_SLOW_RETRY_DAYS` | `7` | how long an issue that spent all its retries waits for one more try, outside the budget, so a long outage never parks work for good. `0` waits for a person |
 | `HOUSEKEEPING_SLOW_RETRIES_PER_SWEEP` | `3` | the most of those two kinds of retry one sweep starts |
+| `HOUSEKEEPING_REPORT_CLOSE_DAYS` | `14` | an unattended report is closed this many days after it was filed; `0` leaves it open. A fallback issue gh-aw filed for a push that no longer applied is closed once its story is |
+| `HOUSEKEEPING_DIGEST_NOTIFY` | empty | GitHub logins mentioned once on the digest when it gains items that need a person; the digest is rewritten in place, and a rewrite notifies nobody |
 | `HOUSEKEEPING_STALE_PR_DAYS` | `3` | a bot pull request older than this with no gate verdict is reported, never closed |
 | `HOUSEKEEPING_DIGEST_TITLE` | `Needs a human` | the one issue listing what needs a person; empty turns the digest off |
 | `DEPENDABOT_MERGE` | `all` | which Dependabot updates the maintenance run merges once green: `all`, `minor`, `patch` or `off`; a repository variable of the same name overrides it |

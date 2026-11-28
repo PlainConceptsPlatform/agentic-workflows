@@ -20,6 +20,10 @@ network:
 
 safe-outputs:
   threat-detection: false
+  # A run that decides there is nothing to do says so in its own run. gh-aw otherwise files every
+  # such run in an "[aw] No-Op Runs" issue that a person has to read and nobody acts on (Numa #887).
+  noop:
+    report-as-issue: false
 ---
 
 ## These runs are not interactive

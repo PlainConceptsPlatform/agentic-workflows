@@ -1295,17 +1295,20 @@ if [ -f "$HOUSEKEEPING_YML" ]; then
   # reason, so that is what is counted, and the assertion below keeps the two from drifting apart
   # by refusing any close that does not. The counted set grew with stacks -- a landing child
   # whose issue close was lost, and a feature issue whose root merged -- and each is named in
-  # the Stacked features section below, so the list here is four, not the original two.
+  # the Stacked features section below. Two machine-made leftovers joined them in 1.38.0: a
+  # fallback issue gh-aw filed for a push that no longer applied, once its story is closed, and an
+  # unattended report past its days. Neither is a person's work, and each is named in the
+  # leftovers check, so the list here is six.
   closes=$(count -cE "state: 'closed', state_reason:" "$HOUSEKEEPING_YML")
   if grep -nE "issues\.update\(.*state: 'closed'" "$HOUSEKEEPING_YML" | grep -qv "state_reason:"; then
     HK_OK=0
     echo "FAIL: housekeeping closes an issue without a state_reason; the close audit counts on it" >&2
   fi
-  if [ "$closes" -eq 4 ]; then
+  if [ "$closes" -eq 6 ]; then
     PASS=$((PASS + 1))
   else
     HK_OK=0
-    echo "FAIL: housekeeping closes issues in ${closes} place(s); the split parent, the stack child, the stack feature and the digest are the four allowed" >&2
+    echo "FAIL: housekeeping closes issues in ${closes} place(s); the split parent, the stack child, the stack feature, the digest, a fallback issue whose story closed and an old unattended report are the six allowed" >&2
   fi
 
   # A retry is a workflow_dispatch, and GitHub starts no workflow run from an event raised
@@ -1334,7 +1337,8 @@ if [ -f "$HOUSEKEEPING_YML" ]; then
   # Every knob the action takes is a repository's to change, so each has to come from the
   # housekeeping file's env: block, which is the one part of the file `workflows update` preserves.
   for knob in HOUSEKEEPING_RETRY_AFTER_HOURS HOUSEKEEPING_MAX_RETRIES HOUSEKEEPING_STALE_PR_DAYS HOUSEKEEPING_DIGEST_TITLE \
-    HOUSEKEEPING_CONFIG_RETRY_HOURS HOUSEKEEPING_SLOW_RETRY_DAYS HOUSEKEEPING_SLOW_RETRIES_PER_SWEEP; do
+    HOUSEKEEPING_CONFIG_RETRY_HOURS HOUSEKEEPING_SLOW_RETRY_DAYS HOUSEKEEPING_SLOW_RETRIES_PER_SWEEP \
+    HOUSEKEEPING_REPORT_CLOSE_DAYS; do
     if [ -n "$(housekeeping_env "$knob")" ] && printf '%s' "$hk_job" | grep -q "env.${knob}"; then
       PASS=$((PASS + 1))
     else
@@ -4035,6 +4039,33 @@ if [ -f "$HK_YML" ] && [ -f "$HK_WF_YML" ]; then
     FAIL=$((FAIL + 1))
     echo "FAIL: housekeeping no longer retries configuration parks and spent budgets in the slow lane" >&2
   fi
+fi
+# Leftovers nobody acts on: a fallback issue whose story closed (Odyssey #646, #653), an unattended
+# report kept open for ever, a no-op tracker issue (Numa #887), a refused Azure login reported only
+# as a red run (Numa, Bots), and a digest rewritten in place that notifies nobody.
+APP_ERRORS_YML="${HERE}/../../templates/agentics/agentics-app-errors.yml"
+if [ -f "$HK_YML" ] && [ -f "$HK_WF_YML" ]; then
+  LEFT_OK=1
+  grep -qF "closing a fallback issue, its story" "$HK_YML" || { LEFT_OK=0; echo "FAIL: housekeeping no longer closes a fallback issue whose story is closed" >&2; }
+  grep -qF "<!-- unattended-report:" "$HK_YML" && grep -qF 'report-close-days: ${{ env.HOUSEKEEPING_REPORT_CLOSE_DAYS }}' "$HK_WF_YML" ||
+    { LEFT_OK=0; echo "FAIL: housekeeping no longer closes old unattended reports, or the knob does not reach it" >&2; }
+  grep -qF 'digest-notify: ${{ env.HOUSEKEEPING_DIGEST_NOTIFY }}' "$HK_WF_YML" && grep -qF 'new item(s) need a person' "$HK_YML" ||
+    { LEFT_OK=0; echo "FAIL: the digest no longer mentions the people in HOUSEKEEPING_DIGEST_NOTIFY when it gains items" >&2; }
+  [ "$(sed -n '/^safe-outputs:/,/^---/p' "${WORKFLOWS_DIR}/shared/platform-defaults.md" | grep -c 'report-as-issue: false')" = 1 ] ||
+    { LEFT_OK=0; echo "FAIL: shared/platform-defaults.md no longer turns off gh-aw's no-op tracker issue" >&2; }
+  # A worker with a noop block of its own replaces the shared one, so it must restate the opt-out.
+  for worker_md in "${WORKFLOWS_DIR}"/agent-*.md; do
+    if sed -n '/^safe-outputs:/,/^[a-z]/p' "$worker_md" | grep -qE '^  noop:' &&
+      ! sed -n '/^safe-outputs:/,/^[a-z]/p' "$worker_md" | grep -qF 'report-as-issue: false'; then
+      LEFT_OK=0; echo "FAIL: $(basename "$worker_md") declares its own noop block without report-as-issue: false" >&2
+    fi
+  done
+  if [ -f "$APP_ERRORS_YML" ]; then
+    grep -qF '<!-- app-errors-login -->' "$APP_ERRORS_YML" && grep -qF "steps.login.outcome == 'success'" "$APP_ERRORS_YML" &&
+      [ "$(awk '/name: Azure login \(OIDC\)/{f=1} f&&/continue-on-error: true/{print "yes"; exit} f&&/uses:/{exit}' "$APP_ERRORS_YML")" = yes ] ||
+      { LEFT_OK=0; echo "FAIL: a refused Azure login fails App Errors instead of being reported once and skipped" >&2; }
+  fi
+  if [ "$LEFT_OK" -eq 1 ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
 fi
 TRAIN_SH_HB="${HERE}/../merge-train/merge-train.sh"
 if [ -f "$HK_YML" ] && [ -f "$TRAIN_SH_HB" ]; then
