@@ -231,6 +231,19 @@ train_park() {
   echo "$park"
 }
 
+# How much of a CI run whose runner died is run again: `failed` (only the jobs that failed) or `full`.
+# Re-running only the failed jobs is cheap, and it works while the artifacts the earlier jobs
+# uploaded still exist. On an old run they have been cleaned up, and the re-run then fails on a
+# real step: Hermes #148 and #149, five and six days old, failed "Missing: Cobertura.xml (artifact
+# api-coverage-merged)" and went to the gate as a real failure; a full re-run of each passed.
+#   rerun_scope AGE_HOURS FULL_AFTER_HOURS
+rerun_scope() {
+  local age="${1:-0}" after="${2:-6}"
+  case "$age" in ''|*[!0-9]*) age=0 ;; esac
+  case "$after" in ''|*[!0-9]*) after=6 ;; esac
+  if [ "$age" -ge "$after" ]; then echo full; else echo failed; fi
+}
+
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
   return 0
 fi
@@ -246,6 +259,7 @@ MAX_REPAIRS="${MAX_REPAIRS:-1}"
 case "$MAX_REPAIRS" in ''|*[!0-9]*|0) MAX_REPAIRS=1 ;; esac
 MAX_CI_RERUNS="${MAX_CI_RERUNS:-2}"
 case "$MAX_CI_RERUNS" in ''|*[!0-9]*) MAX_CI_RERUNS=2 ;; esac
+CI_RERUN_FULL_AFTER_HOURS="${CI_RERUN_FULL_AFTER_HOURS:-6}"
 MAIN_RED_WAIT_HOURS="${MAIN_RED_WAIT_HOURS:-2}"
 STUCK_HOURS="${STUCK_HOURS:-3}"
 DRY_RUN="${DRY_RUN:-false}"
@@ -329,13 +343,17 @@ ci_died_with_runner() {
 
 # shellcheck disable=SC2317 # called through act
 rerun_failed_jobs() {
-  local run="$1"
+  local run="$1" scope="${2:-failed}"
   # A CI handover reaches the train from inside the run, and a run still going cannot be re-run.
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
     [ "$(gh api "repos/$REPO/actions/runs/$run" --jq .status 2>/dev/null)" = completed ] && break
     sleep 10
   done
-  gh run rerun "$run" --repo "$REPO" --failed >/dev/null 2>&1
+  if [ "$scope" = full ]; then
+    gh run rerun "$run" --repo "$REPO" >/dev/null 2>&1
+  else
+    gh run rerun "$run" --repo "$REPO" --failed >/dev/null 2>&1
+  fi
 }
 
 summary() { printf '%s
@@ -937,8 +955,13 @@ for line in "${candidates[@]}"; do
     rerun)
       # Like a repair it moves nothing on the base branch, so nothing behind it waits for it here.
       # The next tick sees the run in progress and waits on it as on any CI.
-      act "Re-running the failed jobs of CI run ${ci_run_id} on #$pr: its runner died." \
-        rerun_failed_jobs "$ci_run_id" ||
+      ci_age_hours=0
+      [ -z "${ci_created:-}" ] || ci_age_hours=$(( (now_epoch - $(iso_epoch "$ci_created")) / 3600 ))
+      scope=$(rerun_scope "$ci_age_hours" "$CI_RERUN_FULL_AFTER_HOURS")
+      what="the failed jobs of CI run ${ci_run_id}"
+      [ "$scope" = full ] && what="all of CI run ${ci_run_id} (${ci_age_hours}h old, its artifacts may be gone)"
+      act "Re-running $what on #$pr: its runner died." \
+        rerun_failed_jobs "$ci_run_id" "$scope" ||
         echo "::warning::Could not re-run CI run ${ci_run_id} on #$pr; the next tick tries again."
       continue
       ;;

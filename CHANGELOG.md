@@ -2,6 +2,14 @@
 
 Releases of `@plainconceptsplatform/workflows`. Earlier versions are described in their GitHub Releases and commit messages.
 
+## 1.39.1
+
+### Fixed
+
+- **An old CI run whose runner died is re-run in full.** 1.35.0 re-runs only the failed jobs, which works while the artifacts the earlier jobs uploaded still exist. On an old run they have been cleaned up, so the re-run failed on a real step and went to the gate as a real failure: Hermes #148 and #149, five and six days old, failed with "Missing: Cobertura.xml (artifact api-coverage-merged)". A full re-run of each passed. The train now re-runs the whole run when it was created more than six hours ago (`ci-rerun-full-after-hours` on the `merge-train` action), and only the failed jobs when it is fresher.
+
+Consumers take it with `workflows update` and a recompile.
+
 ## 1.39.0
 
 ### Added

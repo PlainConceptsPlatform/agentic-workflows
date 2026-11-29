@@ -42,6 +42,12 @@ inputs:
       down) before it hands the failure to the gate like any other. "0" never re-runs.
     required: false
     default: '2'
+  ci-rerun-full-after-hours:
+    description: >-
+      A dead-runner CI run older than this is re-run in full instead of only its failed jobs: the
+      artifacts its earlier jobs uploaded may have been cleaned up, and the failed jobs need them.
+    required: false
+    default: '6'
   human-review-timeout-hours:
     description: >-
       Working hours (Monday to Friday, UTC) a human-review verdict waits for a person. When they pass
@@ -100,6 +106,7 @@ runs:
         MAIN_RED_WAIT_HOURS: ${{ inputs.main-red-wait-hours }}
         MAX_REPAIRS: ${{ inputs.max-repairs }}
         MAX_CI_RERUNS: ${{ inputs.max-ci-reruns }}
+        CI_RERUN_FULL_AFTER_HOURS: ${{ inputs.ci-rerun-full-after-hours }}
         HUMAN_REVIEW_TIMEOUT_HOURS: ${{ inputs.human-review-timeout-hours }}
         DRY_RUN: ${{ inputs.dry-run }}
         MERGE_QUEUE: ${{ inputs.merge-queue }}
