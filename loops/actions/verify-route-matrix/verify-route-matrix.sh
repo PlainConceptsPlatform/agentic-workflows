@@ -2562,6 +2562,20 @@ if worker_installed merge-gate; then
     assert "a hold beats a dead runner" skip "$(move HOLD=true CI_STATUS=completed CI_CONCLUSION=failure CI_INFRA=true)"
     assert "a conflict is still the gate's, whatever the runner did" gate "$(move MERGEABLE=CONFLICTING CI_STATUS=completed CI_CONCLUSION=failure CI_INFRA=true)"
     assert "a real failure is not re-run" gate "$(move MERGEABLE=MERGEABLE CI_STATUS=completed CI_CONCLUSION=failure CI_INFRA=false)"
+    # An old run's artifacts are gone, so re-running only its failed jobs fails on a real step
+    # (Hermes #148, #149: "Missing: Cobertura.xml"). Old runs are re-run in full.
+    scope() { bash -c "source '$TRAIN_SH'; rerun_scope \"\$@\"" _ "$@"; }
+    assert "a fresh dead-runner run re-runs only its failed jobs" failed "$(scope 0 6)"
+    assert "a run just under the limit still re-runs only its failed jobs" failed "$(scope 5 6)"
+    assert "an old dead-runner run is re-run in full" full "$(scope 6 6)"
+    assert "a days-old run is re-run in full" full "$(scope 130 6)"
+    assert "an unreadable age re-runs only the failed jobs" failed "$(scope "" 6)"
+    # shellcheck disable=SC2016
+    if grep -qF 'rerun_failed_jobs "$ci_run_id" "$scope"' "$TRAIN_SH" && grep -qF 'gh run rerun "$run" --repo "$REPO" >/dev/null' "$TRAIN_SH"; then
+      PASS=$((PASS + 1))
+    else
+      FAIL=$((FAIL + 1)); echo "FAIL: the merge train no longer re-runs an old dead-runner run in full" >&2
+    fi
     # The classifier reads GitHub's own annotation and the job's steps; this keeps it reading both.
     # shellcheck disable=SC2015
     grep -qF 'lost communication with the server' "$TRAIN_SH" && grep -qF 'rerun "$run" --repo "$REPO" --failed' "$TRAIN_SH" &&
