@@ -2,6 +2,14 @@
 
 Releases of `@plainconceptsplatform/workflows`. Earlier versions are described in their GitHub Releases and commit messages.
 
+## 1.39.2
+
+### Fixed
+
+- **A pull request a person merges by hand no longer leaves its linked issue open and the gate's labels stale.** The gate's `conclude` and the merge train's `close_landed_child` retire the linked issue -- closing it and clearing `implement`, `bot-working`, `review`, `owner-review`, `blocked` and `pr-pending` -- only when the gate or the train lands the pull request itself; the train never reaches one a person already merged, and GitHub closes the linked issue only on a merge into the default branch, so a stack child merged into its feature branch stayed open with the gate's labels on it. A new `close-merged-linked-issue` job in the pull request plumbing runs on every `closed`+`merged` event and retires the linked issue the way the gate would have -- closing a stack child the gate or GitHub left open, and clearing the labels whatever merged it. Idempotent: a gate or train that retired it first left it closed and label-free, and every write is a guarded no-op.
+
+  Consumers take it with `workflows update` and a recompile.
+
 ## 1.39.1
 
 ### Fixed

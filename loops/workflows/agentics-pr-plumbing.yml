@@ -264,6 +264,85 @@ jobs:
             fi
           fi
 
+  # A merged pull request the merge gate did not land itself. The gate retires the linked issue --
+  # closing it and clearing the working and review labels -- only in its own `land` move, and the
+  # merge train's `close_landed_child` runs only for an open pull request it is about to merge: the
+  # train enumerates `state=open`, so it never reaches one a person merged by hand, or one a
+  # reviewer approved (the `merge-approved` route clears the labels, but closes the issue only when
+  # GitHub does, which is never for a stack child). GitHub closes the linked issue on a merge into
+  # the default branch alone, so a stack child -- merged into its feature branch -- is left open
+  # with `implement`, `pr-pending`, `review` and `owner-review` stale on it, until a person notices.
+  # This job is the symmetric half of the gate's conclude on a `closed`+`merged` event: it retires
+  # the linked issue the way the gate would have, the one path that runs on every merge regardless
+  # of who merged it. Idempotent: a gate or train that retired the issue first left it closed and
+  # label-free, and every write below is a guarded no-op then, so it never double-closes or fights.
+  # It NEVER checks out or runs pull request code; it reads and writes through the API only.
+  close-merged-linked-issue:
+    needs: classify
+    if: >
+      github.event_name == 'pull_request_target' &&
+      github.event.action == 'closed' &&
+      github.event.pull_request.merged == true
+    runs-on: [agents-aw, "affinity-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}"]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout for App token action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generate App token
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+      - name: Retire the linked issue
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+
+          # The implement worker's pull request closes exactly its own child issue, so the linked
+          # issue comes from the resolved closing references, with the PR body as the fallback a
+          # child created before that guarantee needs (the same lookup land-stack-child uses).
+          linked_issue=$(gh pr view "$EVENT_PR" --repo "$REPO" --json closingIssuesReferences \
+            --jq '.closingIssuesReferences[0].number // empty' 2>/dev/null || true)
+          [ -n "$linked_issue" ] || linked_issue=$(gh api "repos/$REPO/pulls/$EVENT_PR" --jq '.body // ""' \
+            | grep -oiE '(close[sd]?|fixe?[sd]?|resolve[sd]?) #[0-9]+' | head -1 | grep -oE '[0-9]+' || true)
+          if [ -z "$linked_issue" ]; then
+            echo "PR #$EVENT_PR closes no issue; nothing to retire."
+            exit 0
+          fi
+
+          state=$(gh issue view "$linked_issue" --repo "$REPO" --json state --jq '.state' 2>/dev/null || echo '')
+
+          # GitHub closes the linked issue only on a merge into the default branch. A stack child
+          # merges into its feature branch, so GitHub leaves it open, and only the gate or the train
+          # closes it when they land the pull request. A merge by hand -- or an approval review --
+          # is neither, so it falls to this job. On the default branch the gate or GitHub already
+          # closed it, so state is CLOSED and this branch is skipped.
+          if [ "$BASE_REF" != "$DEFAULT_BRANCH" ] && [ "$state" = OPEN ]; then
+            gh issue close "$linked_issue" --repo "$REPO" --reason completed \
+              --comment "Done: #$EVENT_PR landed in \`$BASE_REF\`." >/dev/null
+            echo "Closed #$linked_issue: its pull request #$EVENT_PR landed in $BASE_REF."
+          else
+            echo "#$linked_issue is ${state:-unknown}; nothing to close."
+          fi
+
+          # The gate's working and review labels describe a pull request in flight; a merged pull
+          # request is done, so they are stale whatever closed it. Removing an absent label is a
+          # no-op, so this runs whether the gate cleared them first or not.
+          for label in implement bot-working review owner-review blocked pr-pending; do
+            gh api -X DELETE "repos/$REPO/issues/$linked_issue/labels/$label" >/dev/null 2>&1 || true
+          done
+
   # A stack root merged into the default branch: the feature is in. When the repository works
   # unattended two things follow: the next feature in a chain starts, and a report is left for the
   # person who comes back. Event-gated, like land-stack-child, because a merge already routes to
