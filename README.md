@@ -148,6 +148,15 @@ for logic with real branching, few E2E); `check-diff` enforces how much a change
 guidance on shape lives in Foundations (`backend.mdx`, `frontend.mdx`) and is repeated in the
 implement and apply-review prompts.
 
+The people an issue's work is for share the credit for it. With agent-harness 3.14.0 or later,
+every agent commit names them as `Co-Authored-By`, next to opencode. They are the issue's author
+unless it is a bot, the person who added `implement` or `refine`, the human assignees, any
+`Co-authored-by: @login` line in the issue body and, for a child a refine split opened, the same
+people on its parent. `load-issue-context` resolves them before the agent starts and passes them
+in `PC_COMMIT_COAUTHORS`, at most five, each as their GitHub noreply address so the commit links to
+the account. A squash merge keeps them when the repository's default squash message includes the
+commit messages.
+
 Workers verify with the repository's own command. A full-stack (.NET + pnpm) or Node repository
 gets `VERIFY_COMMANDS: "pnpm verify"`, and that script should run what CI blocks on. `update`
 replaces a value the package wrote earlier, keeps one a person wrote, and warns when the

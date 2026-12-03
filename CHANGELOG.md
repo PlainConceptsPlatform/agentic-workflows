@@ -2,6 +2,20 @@
 
 Releases of `@plainconceptsplatform/workflows`. Earlier versions are described in their GitHub Releases and commit messages.
 
+## 1.40.0
+
+### Added
+
+- **The people an issue's work is for are co-authors of its commits.** Agent commits named only opencode, so a story a person asked for in Pliny-Bot's chat reached `main` with no person on it, and a story a bot opened (a refine split, an audit) named nobody at all. `load-issue-context` now resolves them and exports `PC_COMMIT_COAUTHORS`, which agent-harness 3.14.0's `pc-commit-coauthor` plugin adds as `Co-Authored-By` trailers on every agent commit:
+  - the issue's author, unless it is a bot;
+  - the person who added `implement` or `refine` (`work-labels` on the action), whom `authorize-bot-work` already requires to be a human;
+  - the human assignees, and any `Co-authored-by: @login` line in the issue body;
+  - for a child a refine split opened, the same people on its parent (`Parent feature branch: feat/N`).
+  - At most five, each as `Name <id+login@users.noreply.github.com>` so the commit links to the account however private the email. They also appear as `coAuthors` in the context file. A lookup that fails warns and leaves only opencode's trailer.
+  - Pliny-Bot #1959 showed the trailers survive the gh-aw push and the squash merge into `main`, with the squash default message set to the commit messages. A repository whose default is the pull request description drops them.
+
+Consumers take it with `workflows update` and a recompile, and agent-harness 3.14.0 for the trailers to be written.
+
 ## 1.39.1
 
 ### Fixed
