@@ -85,6 +85,25 @@ jobs:
             [ "$i" -lt "$SAMPLES" ] && sleep 30
           done
 
+      - name: Boot logs (read only)
+        continue-on-error: true
+        run: |
+          set +e
+          tok=$(az webapp config appsettings list -g agentrunner-pro-rg-01 -n agentrunner-scaler-01 --query "[?name=='VM_TOKEN'].value | [0]" -o tsv)
+          echo "::add-mask::$tok"
+          sub=$(az account show --query id -o tsv); echo "::add-mask::$sub"
+          vmss="/subscriptions/$sub/resourceGroups/agentrunner-pro-rg-01/providers/Microsoft.Compute/virtualMachineScaleSets/agentrunner-vmss-01"
+          # The newest running instance, and any instance still being created.
+          ids=$(az vmss list-instances -g agentrunner-pro-rg-01 -n agentrunner-vmss-01 --query "[?provisioningState=='Succeeded'].instanceId" -o tsv | sort -n | tail -1)
+          ids="$ids $(az vmss list-instances -g agentrunner-pro-rg-01 -n agentrunner-vmss-01 --query "[?provisioningState=='Creating'].instanceId" -o tsv)"
+          for id in $ids; do
+            echo "== boot log of instance $id =="
+            uri=$(az rest --method post --url "https://management.azure.com$vmss/virtualMachines/$id/retrieveBootDiagnosticsData?api-version=2023-09-01&sasUriExpirationTimeInMinutes=10" --query serialConsoleLogBlobUri -o tsv)
+            [ -n "$uri" ] || { echo "no serial log yet"; continue; }
+            curl -s "$uri" | tr -d '\000' | grep -v -F "$tok" \
+              | grep -aiE "heartbeat|runner-job|job\.sh|cloud-init.*(error|fail|warn|finished|modules)|Failed|failed to|Started runner|scaler" | tail -n 60
+          done
+
       - name: Packer leftovers (read only)
         continue-on-error: true
         run: |
