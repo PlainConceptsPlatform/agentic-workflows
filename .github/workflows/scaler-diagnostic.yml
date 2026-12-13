@@ -5,6 +5,10 @@ name: Scaler diagnostic
 # scaler log lines. It changes nothing and never prints a secret: the VM token is masked.
 on:
   workflow_dispatch:
+    inputs:
+      samples:
+        description: How many compact fleet samples to take, 30 s apart
+        default: '1'
 
 permissions:
   contents: read
@@ -57,6 +61,26 @@ jobs:
           echo "== app settings (names and the scaling values only) =="
           az webapp config appsettings list -g agentrunner-pro-rg-01 -n agentrunner-scaler-01 \
             --query "[?contains('MAX_VMS CI_JOBS_PER_VM CI_MAX_VMS RESERVED_CI_VMS AGENT_MIN_VMS AGENT_WAIT_MINUTES RUNNER_SWEEP_MAX RUNNER_SWEEP_OFFLINE_MINUTES VMSS_NAME', name)].{name:name,value:value}" -o table
+
+      - name: Fleet samples
+        continue-on-error: true
+        env:
+          SAMPLES: ${{ inputs.samples || '1' }}
+        run: |
+          set +e
+          tok=$(az webapp config appsettings list -g agentrunner-pro-rg-01 -n agentrunner-scaler-01 --query "[?name=='VM_TOKEN'].value | [0]" -o tsv)
+          echo "::add-mask::$tok"
+          host=$(az webapp show -g agentrunner-pro-rg-01 -n agentrunner-scaler-01 --query defaultHostName -o tsv)
+          for i in $(seq 1 "$SAMPLES"); do
+            curl -s -H "Authorization: Bearer $tok" "https://$host/status" | jq -r '
+              "== \(now|todate) desired=\(.desired) agentCap=\(.agentCap) leased=\(.leased) sessions=\(.sessions) ciDemand=\(.ciDemand)",
+              ([.leases[]|{key:.vmInstanceId,value:"\(.runId) jobs=\(.jobsCompleted) gen=?"}]|from_entries) as $l
+              | (.azure.instances // [])[] | . as $i
+              | "  vm \($i.id) \($i.state)"' 
+            curl -s -H "Authorization: Bearer $tok" "https://$host/status" | jq -r '.vms[]|"  hb \(.id) \(.state) gen=\(.generation) last=\(.last[11:19])"'
+            curl -s -H "Authorization: Bearer $tok" "https://$host/status" | jq -r '.leases[]|"  lease \(.vmInstanceId) run=\(.runId) jobs=\(.jobsCompleted) last=\(.lastActivity[11:19])"'
+            [ "$i" -lt "$SAMPLES" ] && sleep 30
+          done
 
       - name: Scaler log
         continue-on-error: true
