@@ -88,10 +88,13 @@ jobs:
           set +e
           az webapp log download -g agentrunner-pro-rg-01 -n agentrunner-scaler-01 --log-file logs.zip -o none
           mkdir logs && unzip -q logs.zip -d logs
-          find logs -type f \( -name '*docker*.log' -o -name '*.txt' -o -name '*.log' \) -newermt '-4 hours' -print0 \
-            | xargs -0 cat 2>/dev/null \
-            | grep -iE "scal|desired|capacity|instance|fruitless|dead|zombie|delete|quota|lease|error|fail|warn" \
-            | grep -viE "token|secret|password|encoded_jit" | tail -n 300
+          find logs -type f -name '*.log' -newermt '-3 hours' -print0 | xargs -0 cat 2>/dev/null | tr -d '\000' > app.log
+          wc -l app.log
+          echo "== capacity patches and VMSS errors per 10 minutes =="
+          grep -aE "capacity patch|delete instance .* failed|TooManyRequests" app.log | cut -c1-15 | sort | uniq -c | tail -20
+          echo "== deletions, retirements, dead VMs, stale generations (last 3 h) =="
+          grep -aE "dead VM|deleting|retir|instance .* done|stale|unhealthy|scale-down|failed" app.log \
+            | grep -aviE "token|secret|password|encoded_jit" | cut -c1-260 | tail -n 150
 
       - name: Azure logout
         if: always()
