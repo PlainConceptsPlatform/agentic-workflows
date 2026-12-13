@@ -79,6 +79,12 @@ var CiJobsPerVm = Math.Max(1, int.Parse(Environment.GetEnvironmentVariable("CI_J
 // The most VMs CI demand alone may ask for. Defaults to MAX_VMS and is never more than MAX_VMS
 // (CI_MAX_VMS app setting). Lower it to keep VMs free for agent runs when CI is busy.
 var CiMaxVms = ScalerRules.CiMaxVms(Environment.GetEnvironmentVariable("CI_MAX_VMS"), MaxVms);
+// The fewest leases agent sessions keep while CI is queued (AGENT_MIN_VMS app setting, default a
+// fifth of MAX_VMS), and how long the oldest queued agent run may wait before agents may use
+// every VM again (AGENT_WAIT_MINUTES, default 15). Together they stop a CI burst from starving
+// agent runs.
+var AgentMinVms = ScalerRules.AgentMinVms(Environment.GetEnvironmentVariable("AGENT_MIN_VMS"), MaxVms);
+var AgentWaitLimit = TimeSpan.FromMinutes(int.Parse(Environment.GetEnvironmentVariable("AGENT_WAIT_MINUTES") is { Length: > 0 } aw ? aw : "15"));
 // How long a leased VM waits after its last served job, with nothing queued or running for
 // its run, before it decides the run is over and releases the lease. Measured from the last
 // job served (LastActivity), never from polls or heartbeats, so a VM that keeps polling
@@ -525,6 +531,23 @@ async Task RemoveDeadRegistrations(string vmPrefix)
 bool RunsJob(Dictionary<string, bool> runners, string vm) =>
     runners.Any(r => r.Value && r.Key.StartsWith($"i{vm}-"));
 
+// The runs of a repository that can still have a job waiting for a runner: every run GitHub
+// lists as queued or in progress (up to 3 pages of 100 each), oldest first. Listing only queued
+// runs, 20 at a time, missed a run whose first job had run and the older runs of a busy repo.
+async Task<List<JsonNode>> ActiveRuns(string repo)
+{
+    var runs = new List<JsonNode>();
+    foreach (var status in ScalerRules.PolledRunStatuses)
+        for (var page = 1; page <= 3; page++)
+        {
+            var list = (await GetJson($"https://api.github.com/repos/{ghOrg}/{repo}/actions/runs?status={status}&per_page=100&page={page}"))?["workflow_runs"] as JsonArray;
+            if (list is null) break;
+            runs.AddRange(list.OfType<JsonNode>());
+            if (list.Count < 100) break;
+        }
+    return runs.OrderBy(r => r["id"]?.GetValue<long>() ?? long.MaxValue).ToList();
+}
+
 // Every deletion the scaler decides on its own goes through here; /vm/done (the VM asking)
 // and Failed instances do not. A VM whose runner GitHub reports busy is never deleted, and
 // nothing is deleted while that cannot be read.
@@ -562,7 +585,16 @@ int Demand() => Sessions() + CiDemand();
 // How many leases agent sessions may hold right now. While CI is waiting, CI keeps
 // max(RESERVED_CI_VMS, its tier) VMs and agents get the rest; with no CI, agents may use
 // the whole fleet (nothing is held idle, so no boot/retire churn). It caps new claims only.
-int AgentCap() => ScalerRules.AgentCap(MaxVms, ReservedCiVms, CiDemand(), CiJobsPerVm, CiMaxVms);
+// How long the oldest queued agent job without a lease has waited since the scaler learned of it.
+TimeSpan OldestAgentWait()
+{
+    var waiting = ledger.Values.Where(e => e.Status == "queued" && e.AffinityLabel is not null
+                                           && e.RepositoryId is not null && e.RunId is not null && e.RunAttempt is not null
+                                           && !leasesByKey.ContainsKey(new WorkflowKey(e.RepositoryId.Value, e.RunId.Value, e.RunAttempt.Value)))
+                            .Select(e => e.UpdatedUtc).ToList();
+    return waiting.Count == 0 ? TimeSpan.Zero : DateTimeOffset.UtcNow - waiting.Min();
+}
+int AgentCap() => ScalerRules.AgentCap(MaxVms, ReservedCiVms, CiDemand(), CiJobsPerVm, CiMaxVms, AgentMinVms, OldestAgentWait(), AgentWaitLimit);
 // Unlabelled jobs (CI/Deploy) keep the historical per-CI_JOBS_PER_VM tiering (4) so this deploy changes
 // nothing until affinity labels exist; each workflow session then adds one dedicated VM.
 // Capping the session term at AgentCap stops the reserve being provisioned as idle VMs;
@@ -1045,13 +1077,17 @@ app.MapPost("/vm/jit", async (HttpRequest r) =>
             // Only take an agent run while under the cap; past it the VM becomes a CI-only
             // runner, which is what keeps CI from queueing behind agent sessions.
             var canLease = leasesByKey.Count < AgentCap();
-            var claim = canLease
+            // Oldest run first: a newer run never takes a VM before an older one that waits.
+            var unleased = canLease
                 ? ledger
                     .Where(kv => kv.Value.Status == "queued" && kv.Value.AffinityLabel is not null
                                  && kv.Value.RepositoryId is not null && kv.Value.RunAttempt is not null)
                     .GroupBy(kv => new WorkflowKey(kv.Value.RepositoryId!.Value, kv.Value.RunId!.Value, kv.Value.RunAttempt!.Value))
-                    .FirstOrDefault(g => !leasesByKey.ContainsKey(g.Key))
-                : null;
+                    .Where(g => !leasesByKey.ContainsKey(g.Key))
+                    .ToList()
+                : [];
+            var oldestRun = ScalerRules.OldestUnleasedRun(unleased.Select(g => g.Key.RunId), Array.Empty<long>());
+            var claim = unleased.Where(g => g.Key.RunId == oldestRun).OrderBy(g => g.Key.RunAttempt).FirstOrDefault();
             if (claim is not null)
             {
                 var lbl = claim.First().Value.AffinityLabel!;
@@ -1130,10 +1166,10 @@ app.MapPost("/vm/done", async (HttpRequest r) =>
         fruitlessCycles++;
         if (fruitlessCycles >= 3 && DateTimeOffset.UtcNow - lastJobActivity > TimeSpan.FromMinutes(30))
         {
-            log.LogWarning("{n} fruitless VM cycles with no job activity; clearing stale queued ledger", fruitlessCycles);
-            foreach (var kv in ledger.Where(kv => kv.Value.Status == "queued").ToList())
-                ledger.TryRemove(kv.Key, out _);
-            SaveLedger();
+            // The queued ledger is not cleared here: a queued agent job that is merely waiting
+            // for its share would be forgotten, and its run would never get a VM. The reconcile
+            // pass checks every entry against GitHub and drops only the ones that are done.
+            log.LogWarning("{n} fruitless VM cycles with no job activity; the reconcile pass checks the queued ledger against GitHub", fruitlessCycles);
             fruitlessCycles = 0;
         }
     }
@@ -1213,8 +1249,7 @@ _ = Task.Run(async () =>
             {
                 try
                 {
-                    var runs = await GetJson($"https://api.github.com/repos/{ghOrg}/{repo}/actions/runs?status=queued&per_page=20");
-                    foreach (var run in runs?["workflow_runs"] as JsonArray ?? [])
+                    foreach (var run in await ActiveRuns(repo))
                     {
                         if (run?["id"]?.GetValue<long>() is not long rid) continue;
                         var runAttempt = run["run_attempt"]?.GetValue<int>();

@@ -43,7 +43,8 @@ foreach (var c in cases["ciMaxVms"]!.AsArray())
 }
 foreach (var c in cases["agentCap"]!.AsArray())
 {
-    var got = ScalerRules.AgentCap(c!["max"]!.GetValue<int>(), c["reserved"]!.GetValue<int>(), c["ci"]!.GetValue<int>(), c["perVm"]!.GetValue<int>(), c["ciMax"]!.GetValue<int>());
+    var got = ScalerRules.AgentCap(c!["max"]!.GetValue<int>(), c["reserved"]!.GetValue<int>(), c["ci"]!.GetValue<int>(), c["perVm"]!.GetValue<int>(), c["ciMax"]!.GetValue<int>(),
+                               c["minAgent"]!.GetValue<int>(), TimeSpan.FromMinutes(c["wait"]!.GetValue<int>()), TimeSpan.FromMinutes(c["waitLimit"]!.GetValue<int>()));
     Check(got == c["expect"]!.GetValue<int>(), $"agentCap: {c["why"]}: got {got}");
 }
 foreach (var c in cases["leaseAction"]!.AsArray())
@@ -69,5 +70,17 @@ foreach (var c in cases["deadVm"]!.AsArray())
     var want = c["expect"]?.GetValue<string>();
     Check(got == want, $"deadVm: {c["why"]}: got {got ?? "null"}");
 }
+foreach (var c in cases["agentMinVms"]!.AsArray())
+{
+    var got = ScalerRules.AgentMinVms(c!["setting"]?.GetValue<string>(), c["max"]!.GetValue<int>());
+    Check(got == c["expect"]!.GetValue<int>(), $"agentMinVms: {c["why"]}: got {got}");
+}
+foreach (var c in cases["oldestRun"]!.AsArray())
+{
+    var got = ScalerRules.OldestUnleasedRun(c!["queued"]!.AsArray().Select(x => x!.GetValue<long>()), c["leased"]!.AsArray().Select(x => x!.GetValue<long>()).ToList());
+    var want = c["expect"]?.GetValue<long>();
+    Check(got == want, $"oldestRun: {c["why"]}: got {got?.ToString() ?? "null"}");
+}
+Check(ScalerRules.PolledRunStatuses.Contains("queued") && ScalerRules.PolledRunStatuses.Contains("in_progress"), "the poll lists queued and in-progress runs");
 Console.WriteLine($"scaler rules: {passed} passed, {failures} failed");
 return failures == 0 ? 0 : 1;

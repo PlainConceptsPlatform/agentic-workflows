@@ -54,6 +54,13 @@ app rides on for free.
 - While CI jobs are queued, agent sessions take new leases only up to `MAX_VMS` minus the CI
   share, `max(RESERVED_CI_VMS, ceil(queued / CI_JOBS_PER_VM))` up to `CI_MAX_VMS`. Leases
   already held are never taken away.
+  Agents always keep at least `AGENT_MIN_VMS` (default a fifth of `MAX_VMS`, at least 1),
+  and once the oldest queued agent run has waited `AGENT_WAIT_MINUTES` (default 15) they may
+  use every VM again, so a CI burst never starves agent runs.
+- Oldest first: a free VM leases the oldest queued run, so a newer run never passes an older one.
+- Every reconcile pass lists the queued and in-progress runs of the watched repos (3 pages of
+  100 each) and adds any queued fleet job the ledger is missing, so a missed webhook never
+  orphans a run.
 - Jobs beyond capacity wait in the GitHub queue on purpose.
 - The scaler never deletes a VM whose runner GitHub reports busy, and deletes nothing
   while the runner list cannot be read. Scale-down deletes chosen VMs the scaler last
@@ -119,6 +126,8 @@ App settings:
 | `MAX_VMS` | hard fleet ceiling (default 6; live 10) |
 | `CI_JOBS_PER_VM` | queued CI/Deploy jobs per VM (default 4; live 2) |
 | `CI_MAX_VMS` | most VMs CI demand alone asks for (default `MAX_VMS`, never more than it) |
+| `AGENT_MIN_VMS` | fewest leases agents keep while CI is queued (default a fifth of `MAX_VMS`, at least 1) |
+| `AGENT_WAIT_MINUTES` | after this wait of the oldest agent run, agents may use every VM (default 15) |
 | `RUNNER_SWEEP_OFFLINE_MINUTES` | minutes offline before the sweep removes a fleet runner whose VM it cannot match (default 15) |
 | `RUNNER_SWEEP_MAX` | most runners one sweep removes (default 10; 0 turns the sweep off) |
 | `WATCH_REPOS` | Repos polled each sweep as a safety net for a missed queued webhook. Empty discovers every private repo of the org with a push in the last 14 days, newest first, cached 30 minutes; a comma-separated list overrides it. |

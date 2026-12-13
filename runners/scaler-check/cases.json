@@ -35,11 +35,16 @@
     { "why": "never below 0", "setting": "-1", "max": 10, "expect": 0 }
   ],
   "agentCap": [
-    { "why": "no CI queued: agents may use every VM", "max": 10, "reserved": 0, "ci": 0, "perVm": 2, "ciMax": 10, "expect": 10 },
-    { "why": "CI queued: CI keeps its tier, agents get the rest", "max": 10, "reserved": 0, "ci": 5, "perVm": 2, "ciMax": 10, "expect": 7 },
-    { "why": "the reserve is a floor of the CI share", "max": 10, "reserved": 2, "ci": 1, "perVm": 2, "ciMax": 10, "expect": 8 },
-    { "why": "CI_MAX_VMS bounds the CI share", "max": 10, "reserved": 0, "ci": 40, "perVm": 2, "ciMax": 6, "expect": 4 },
-    { "why": "a CI burst past the fleet leaves no new lease", "max": 10, "reserved": 0, "ci": 40, "perVm": 2, "ciMax": 10, "expect": 0 }
+    { "why": "no CI queued: agents may use every VM", "max": 10, "reserved": 0, "ci": 0, "perVm": 2, "ciMax": 10, "expect": 10, "minAgent": 0, "wait": 0, "waitLimit": 15 },
+    { "why": "CI queued: CI keeps its tier, agents get the rest", "max": 10, "reserved": 0, "ci": 5, "perVm": 2, "ciMax": 10, "expect": 7, "minAgent": 0, "wait": 0, "waitLimit": 15 },
+    { "why": "the reserve is a floor of the CI share", "max": 10, "reserved": 2, "ci": 1, "perVm": 2, "ciMax": 10, "expect": 8, "minAgent": 0, "wait": 0, "waitLimit": 15 },
+    { "why": "CI_MAX_VMS bounds the CI share", "max": 10, "reserved": 0, "ci": 40, "perVm": 2, "ciMax": 6, "expect": 4, "minAgent": 0, "wait": 0, "waitLimit": 15 },
+    { "why": "a CI burst past the fleet leaves no new lease", "max": 10, "reserved": 0, "ci": 40, "perVm": 2, "ciMax": 10, "expect": 0, "minAgent": 0, "wait": 0, "waitLimit": 15 },
+    { "why": "a CI burst leaves agents their minimum share", "max": 10, "reserved": 0, "ci": 40, "perVm": 2, "ciMax": 10, "minAgent": 2, "wait": 0, "waitLimit": 15, "expect": 2 },
+    { "why": "the minimum share does not cut a larger agent share", "max": 10, "reserved": 0, "ci": 5, "perVm": 2, "ciMax": 10, "minAgent": 2, "wait": 0, "waitLimit": 15, "expect": 7 },
+    { "why": "an agent run that waited past the limit opens every VM again", "max": 10, "reserved": 0, "ci": 40, "perVm": 2, "ciMax": 10, "minAgent": 2, "wait": 16, "waitLimit": 15, "expect": 10 },
+    { "why": "an agent run within the limit still yields to CI", "max": 10, "reserved": 0, "ci": 40, "perVm": 2, "ciMax": 10, "minAgent": 0, "wait": 14, "waitLimit": 15, "expect": 0 },
+    { "why": "the minimum share is never more than the fleet", "max": 3, "reserved": 0, "ci": 40, "perVm": 2, "ciMax": 3, "minAgent": 9, "wait": 0, "waitLimit": 15, "expect": 3 }
   ],
   "leaseAction": [
     { "why": "a queued job of the run is served", "queued": true, "running": false, "since": 30, "grace": 10, "run": "in_progress", "expect": "Serve" },
@@ -63,5 +68,17 @@
     { "why": "starting a runner within the start limit", "online": false, "busy": false, "seen": 60, "hb": 0, "state": "runner-starting", "stateFor": 2, "expect": null },
     { "why": "a VM holding its lease between jobs is alive", "online": false, "busy": false, "seen": 60, "hb": 0, "state": "holding", "stateFor": 30, "expect": null },
     { "why": "an idle VM waiting for work is alive", "online": false, "busy": false, "seen": 60, "hb": 0, "state": "idle", "stateFor": 4, "expect": null }
+  ],
+  "agentMinVms": [
+    { "why": "empty means a fifth of MAX_VMS", "setting": "", "max": 10, "expect": 2 },
+    { "why": "unset with a small fleet means 1", "setting": null, "max": 3, "expect": 1 },
+    { "why": "a set value wins", "setting": "4", "max": 10, "expect": 4 },
+    { "why": "never more than MAX_VMS", "setting": "20", "max": 10, "expect": 10 },
+    { "why": "0 turns the minimum off", "setting": "0", "max": 10, "expect": 0 }
+  ],
+  "oldestRun": [
+    { "why": "the oldest run comes first, whatever the order learned", "queued": [49107600000, 49107577592, 49108000000], "leased": [], "expect": 49107577592 },
+    { "why": "a leased run is skipped", "queued": [49107577592, 49107600000], "leased": [49107577592], "expect": 49107600000 },
+    { "why": "nothing left to lease", "queued": [49107577592], "leased": [49107577592], "expect": null }
   ]
 }

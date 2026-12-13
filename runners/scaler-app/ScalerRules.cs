@@ -59,15 +59,42 @@ public static class ScalerRules
     /// <summary>
     /// How many workflow leases agent sessions may hold. While CI jobs are queued, CI keeps
     /// max(RESERVED_CI_VMS, its tier) VMs, its tier being one VM for each CI_JOBS_PER_VM queued jobs
-    /// up to CI_MAX_VMS; agent sessions get the rest of MAX_VMS. With no CI queued, agents may use
-    /// every VM. Leases already held are never taken away: this caps new claims only.
+    /// up to CI_MAX_VMS, and agent sessions get the rest of MAX_VMS, but never less than
+    /// <paramref name="minAgentVms"/>. A CI burst never blocks agent runs for good: once the oldest
+    /// queued agent run has waited <paramref name="agentWaitLimit"/>, agents may use every VM again.
+    /// With no CI queued, agents may use every VM. Leases already held are never taken away: this
+    /// caps new claims only.
     /// </summary>
-    public static int AgentCap(int maxVms, int reservedCiVms, int ciDemand, int jobsPerVm, int ciMaxVms)
+    public static int AgentCap(int maxVms, int reservedCiVms, int ciDemand, int jobsPerVm, int ciMaxVms,
+                               int minAgentVms, TimeSpan oldestAgentWait, TimeSpan agentWaitLimit)
     {
-        if (ciDemand <= 0) return maxVms;
+        if (ciDemand <= 0 || oldestAgentWait >= agentWaitLimit) return maxVms;
         var ciShare = Math.Min(maxVms, Math.Max(reservedCiVms, CiTier(ciDemand, jobsPerVm, ciMaxVms)));
-        return Math.Max(0, maxVms - ciShare);
+        var floor = Math.Clamp(minAgentVms, 0, maxVms);
+        return Math.Max(floor, maxVms - ciShare);
     }
+
+    /// <summary>The AGENT_MIN_VMS setting: a fifth of MAX_VMS (at least 1) when empty, and never more than MAX_VMS or less than 0.</summary>
+    public static int AgentMinVms(string? setting, int maxVms) =>
+        string.IsNullOrWhiteSpace(setting) ? Math.Min(maxVms, Math.Max(1, maxVms / 5)) : Math.Clamp(int.Parse(setting.Trim()), 0, maxVms);
+
+    /// <summary>
+    /// The run to lease next: the oldest queued run (the lowest run id; GitHub numbers runs in
+    /// order) that has no lease, so a newer run never passes an older one. Null when there is none.
+    /// </summary>
+    public static long? OldestUnleasedRun(IEnumerable<long> queuedRunIds, IReadOnlyCollection<long> leasedRunIds)
+    {
+        long? oldest = null;
+        foreach (var id in queuedRunIds)
+            if (!leasedRunIds.Contains(id) && (oldest is null || id < oldest)) oldest = id;
+        return oldest;
+    }
+
+    /// <summary>
+    /// The run statuses the poll for missed jobs lists. A run whose first job has run stays
+    /// "queued" or turns "in_progress" while a later job waits for its runner, so both are listed.
+    /// </summary>
+    public static readonly string[] PolledRunStatuses = ["queued", "in_progress"];
 
     /// <summary>
     /// What a VM that holds a lease gets when it asks for work. A run GitHub reports completed is
