@@ -28,13 +28,21 @@ app rides on for free.
 | 0 | 0 |
 | 1–4 | at most 1 |
 | 5–8 | at most 2 |
-| … one more per 4 | at most 6 |
+| … one more per `CI_JOBS_PER_VM` (default 4, live 2) | at most `CI_MAX_VMS` (default `MAX_VMS`) |
 
 - `MAX_VMS` (app setting, default 6) is the hard ceiling, clamped at every capacity
   write and re-verified after each one; a watchdog forces capacity back down if it
   ever reads more.
 - Queued CI/Deploy jobs get one VM per `CI_JOBS_PER_VM` (app setting, default 4), at
-  most 6 VMs for CI. Lowering it shortens CI queues at the cost of more VMs.
+  most `CI_MAX_VMS` VMs for CI (app setting, default `MAX_VMS`, never more than it; it
+  used to be a fixed 6). Lowering `CI_JOBS_PER_VM` shortens CI queues at the cost of more VMs.
+- Dead runners are removed. Each reconcile pass (every 5 minutes) removes, from the org, a
+  runner with the CI or agent label that is offline and not busy, when its VM no longer
+  exists or when it has been offline for `RUNNER_SWEEP_OFFLINE_MINUTES` (default 15). It
+  never removes a busy runner or one whose VM is alive, removes nothing when the runners
+  or the VMs cannot be read, and removes at most `RUNNER_SWEEP_MAX` per pass (default 10;
+  0 turns it off). Each removal is logged with the runner's name, id and reason.
+  `GH_PAT`'s "Self-hosted runners: rw" grant allows the removal.
 - Jobs beyond capacity wait in the GitHub queue on purpose.
 - The scaler never deletes a VM whose runner GitHub reports busy, and deletes nothing
   while the runner list cannot be read. Scale-down deletes chosen VMs the scaler last
@@ -73,6 +81,10 @@ app rides on for free.
 ## The scaler app (`runners/scaler-app`)
 
 .NET 10 minimal API, no external packages. Deployed as `agentrunner-scaler-01`.
+The rules that need no state (the CI tier, the sweep of dead runners) are in
+`ScalerRules.cs`; `runners/scaler-check` runs the cases of its `cases.json` against it
+(`dotnet run --project runners/scaler-check -- runners/scaler-check/cases.json`), and
+`build-scaler.yml` runs that check before it publishes.
 
 | Endpoint | Auth | Purpose |
 |---|---|---|
@@ -94,7 +106,10 @@ App settings:
 | `AGENT_RUNNER_LABEL` | agent base label (default `agents-aw`) |
 | `RESERVED_CI_VMS` | VMs held back for CI while CI is queued (default 0; live 2) |
 | `MAX_VMS` | hard fleet ceiling (default 6; live 10) |
-| `CI_JOBS_PER_VM` | queued CI/Deploy jobs per VM (default 4) |
+| `CI_JOBS_PER_VM` | queued CI/Deploy jobs per VM (default 4; live 2) |
+| `CI_MAX_VMS` | most VMs CI demand alone asks for (default `MAX_VMS`, never more than it) |
+| `RUNNER_SWEEP_OFFLINE_MINUTES` | minutes offline before the sweep removes a fleet runner whose VM it cannot match (default 15) |
+| `RUNNER_SWEEP_MAX` | most runners one sweep removes (default 10; 0 turns the sweep off) |
 | `WATCH_REPOS` | Repos polled each sweep as a safety net for a missed queued webhook. Empty discovers every private repo of the org with a push in the last 14 days, newest first, cached 30 minutes; a comma-separated list overrides it. |
 | `RUNNER_GROUP_ID` | GitHub runner group for minted runners |
 | `GH_REPO` | Optional. A bare repository name switches the scaler to repo-level runners on `GH_ORG/GH_REPO` (no org admin or runner group needed; set `RUNNER_GROUP_ID=1`). Empty keeps org-level |

@@ -1,0 +1,45 @@
+// Runs the cases of cases.json against ScalerRules.cs of the scaler. Prints one line for each failure and
+// exits 1 when any case fails. Usage: dotnet run -- <path of cases.json>
+using System.Text.Json.Nodes;
+
+var cases = JsonNode.Parse(File.ReadAllText(args[0]))!;
+var failures = 0;
+var passed = 0;
+void Check(bool ok, string what)
+{
+    if (ok) { passed++; return; }
+    failures++;
+    Console.WriteLine($"FAIL {what}");
+}
+
+var fleetLabels = cases["sweepLabels"]!.AsArray().Select(l => l!.GetValue<string>()).ToArray();
+var now = DateTimeOffset.Parse("2026-01-01T12:00:00Z");
+foreach (var c in cases["sweep"]!.AsArray())
+{
+    var runners = new List<RunnerRecord>();
+    var since = new Dictionary<long, DateTimeOffset>();
+    foreach (var r in c!["runners"]!.AsArray())
+    {
+        var id = r!["id"]!.GetValue<long>();
+        runners.Add(new RunnerRecord(id, r["name"]!.GetValue<string>(), r["status"]!.GetValue<string>(), r["busy"]!.GetValue<bool>(),
+                                     r["labels"]!.AsArray().Select(l => l!.GetValue<string>()).ToList()));
+        if (r["offlineMinutes"] is { } m) since[id] = now.AddMinutes(-m.GetValue<int>());
+    }
+    var live = c["live"]!.AsArray().Select(l => l!.GetValue<string>()).ToList();
+    var got = ScalerRules.DeadRunners(runners, fleetLabels, live, since, now, TimeSpan.FromMinutes(c["limit"]!.GetValue<int>()), c["max"]!.GetValue<int>())
+                     .Select(x => x.Id).ToList();
+    var want = c["expect"]!.AsArray().Select(x => x!.GetValue<long>()).ToList();
+    Check(got.SequenceEqual(want), $"sweep: {c["why"]}: got [{string.Join(",", got)}], want [{string.Join(",", want)}]");
+}
+foreach (var c in cases["ciTier"]!.AsArray())
+{
+    var got = ScalerRules.CiTier(c!["demand"]!.GetValue<int>(), c["perVm"]!.GetValue<int>(), c["ciMax"]!.GetValue<int>());
+    Check(got == c["expect"]!.GetValue<int>(), $"ciTier: {c["why"]}: got {got}");
+}
+foreach (var c in cases["ciMaxVms"]!.AsArray())
+{
+    var got = ScalerRules.CiMaxVms(c!["setting"]?.GetValue<string>(), c["max"]!.GetValue<int>());
+    Check(got == c["expect"]!.GetValue<int>(), $"ciMaxVms: {c["why"]}: got {got}");
+}
+Console.WriteLine($"scaler rules: {passed} passed, {failures} failed");
+return failures == 0 ? 0 : 1;

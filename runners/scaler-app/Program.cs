@@ -1,14 +1,14 @@
 // Runner scaler: the GitHub->Azure bridge for the agents-arc VMSS fleet.
 //
-// Cost-first policy, fixed by design:
-//   demand 0      -> 0 VMs
-//   demand 1..4   -> at most 1 VM
-//   demand 5..8   -> at most 2 VMs
-//   demand 9..12  -> at most 3 VMs
-//   demand 13..16 -> at most 4 VMs
-//   demand 17..20 -> at most 5 VMs
-//   demand 21+    -> at most 6 VMs
-//   MAX_VMS = 6 is a hard ceiling enforced at every write and re-checked after.
+// Cost-first policy:
+//   CI demand 0 -> 0 VMs
+//   CI demand n -> ceil(n / CI_JOBS_PER_VM) VMs, at most CI_MAX_VMS
+//   (with the defaults, CI_JOBS_PER_VM = 4: 1..4 -> 1 VM, 5..8 -> 2 VMs, and so on)
+//   CI_MAX_VMS defaults to MAX_VMS and is never more than MAX_VMS.
+//   MAX_VMS (default 6) is a hard ceiling enforced at every write and re-checked after.
+// Dead runners: every reconcile pass removes offline fleet runners whose VM is gone, or that
+// have been offline RUNNER_SWEEP_OFFLINE_MINUTES (default 15), at most RUNNER_SWEEP_MAX
+// (default 10, 0 turns it off). A busy runner, or one whose VM is alive, is never removed.
 // Demand is queued+in_progress workflow jobs labeled agents-arc on private repos,
 // learned from an org webhook. Jobs beyond capacity wait in GitHub on purpose.
 //
@@ -76,6 +76,9 @@ var ReservedCiVms = int.Parse(Environment.GetEnvironmentVariable("RESERVED_CI_VM
 // Queued CI/Deploy jobs per VM: the cost-first default 4 means four queued jobs share one VM and
 // wait their turn. Lower it (CI_JOBS_PER_VM app setting) to buy shorter CI queues with more VMs.
 var CiJobsPerVm = Math.Max(1, int.Parse(Environment.GetEnvironmentVariable("CI_JOBS_PER_VM") ?? "4"));
+// The most VMs CI demand alone may ask for. Defaults to MAX_VMS and is never more than MAX_VMS
+// (CI_MAX_VMS app setting). Lower it to keep VMs free for agent runs when CI is busy.
+var CiMaxVms = ScalerRules.CiMaxVms(Environment.GetEnvironmentVariable("CI_MAX_VMS"), MaxVms);
 // How long a leased VM waits after its last served job, with nothing queued or running for
 // its run, before it decides the run is over and releases the lease. Measured from the last
 // job served (LastActivity), never from polls or heartbeats, so a VM that keeps polling
@@ -88,6 +91,11 @@ var LeaseGrace = TimeSpan.FromMinutes(10);
 var HeartbeatStale = TimeSpan.FromMinutes(2);
 var ResetDeadline  = TimeSpan.FromMinutes(4);   // stuck in reset_state this long = corrupt
 var BootGrace      = TimeSpan.FromMinutes(5);   // no heartbeat yet: let a fresh VM boot
+// The sweep of dead runners: an offline runner of the fleet whose VM is gone, or that has been
+// offline this long, is removed from the organization. RUNNER_SWEEP_MAX caps the removals of one
+// sweep; 0 turns the sweep off.
+var SweepOfflineLimit = TimeSpan.FromMinutes(int.Parse(Environment.GetEnvironmentVariable("RUNNER_SWEEP_OFFLINE_MINUTES") is { Length: > 0 } so ? so : "15"));
+var SweepMax = int.Parse(Environment.GetEnvironmentVariable("RUNNER_SWEEP_MAX") is { Length: > 0 } sm ? sm : "10");
 
 var vmssUrl = $"https://management.azure.com/subscriptions/{subscription}/resourceGroups/{resourceGroup}" +
               $"/providers/Microsoft.Compute/virtualMachineScaleSets/{vmssName}";
@@ -418,6 +426,62 @@ async Task<Dictionary<string, bool>?> OnlineRunners()
     }
 }
 
+// Every runner of the organization, or null when any page fails: the sweep never removes
+// anything from a partial list.
+async Task<List<RunnerRecord>?> AllRunners()
+{
+    var all = new List<RunnerRecord>();
+    var url = $"https://api.github.com/{ghRunnerScope}/actions/runners?per_page=100";
+    for (var page = 1; ; page++)
+    {
+        var node = await GetJson($"{url}&page={page}");
+        if (node?["runners"] is not JsonArray list) return null;
+        foreach (var r in list)
+        {
+            if (r?["id"]?.GetValue<long>() is not long id || r["name"]?.GetValue<string>() is not string name) continue;
+            var labels = (r["labels"] as JsonArray ?? []).Select(l => l?["name"]?.GetValue<string>()).OfType<string>().ToList();
+            all.Add(new RunnerRecord(id, name, r["status"]?.GetValue<string>() ?? "", r["busy"]?.GetValue<bool>() == true, labels));
+        }
+        if (list.Count < 100) return all;
+    }
+}
+
+// When the sweep first saw each runner offline. The GitHub list gives no such time, so the
+// scaler keeps it; a restart starts the count again, which only delays a removal.
+var offlineSeen = new Dictionary<long, DateTimeOffset>();
+
+// The sweep of dead runners. A VM that died without calling /vm/done, or a removal that
+// failed, leaves its runner on the organization as "offline" for good. This removes those,
+// and never a runner that is busy, whose VM is alive, or that lacks a label of the fleet.
+// It skips the whole sweep when the runners or the VMs cannot be read.
+async Task SweepDeadRunners()
+{
+    if (SweepMax < 1) return;
+    try
+    {
+        var runners = await AllRunners();
+        if (runners is null) { log.LogWarning("runner sweep: the runner list could not be read; skipped"); return; }
+        var live = (await Instances()).Where(i => i.State is not "Deleting" and not "Failed").Select(i => $"i{i.Id}-").ToList();
+
+        var now = DateTimeOffset.UtcNow;
+        var offline = runners.Where(r => r.Status == "offline").Select(r => r.Id).ToHashSet();
+        foreach (var id in offlineSeen.Keys.Where(id => !offline.Contains(id)).ToList()) offlineSeen.Remove(id);
+        foreach (var id in offline) offlineSeen.TryAdd(id, now);
+
+        foreach (var dead in ScalerRules.DeadRunners(runners, new[] { ciLabel, agentLabel }, live, offlineSeen, now, SweepOfflineLimit, SweepMax))
+        {
+            using var del = new HttpRequestMessage(HttpMethod.Delete, $"https://api.github.com/{ghRunnerScope}/actions/runners/{dead.Id}");
+            del.Headers.Authorization = new("Bearer", ghPat);
+            del.Headers.Accept.ParseAdd("application/vnd.github+json");
+            del.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
+            var resp = await http.SendAsync(del);
+            if (resp.IsSuccessStatusCode) offlineSeen.Remove(dead.Id);
+            log.LogInformation("runner sweep: removed {name} (id={id}), {why} -> {s}", dead.Name, dead.Id, dead.Reason, (int)resp.StatusCode);
+        }
+    }
+    catch (Exception e) { log.LogWarning("runner sweep skipped: {m}", e.Message); }
+}
+
 bool RunsJob(Dictionary<string, bool> runners, string vm) =>
     runners.Any(r => r.Value && r.Key.StartsWith($"i{vm}-"));
 
@@ -463,7 +527,7 @@ int AgentCap() => CiDemand() > 0 ? Math.Max(0, MaxVms - ReservedCiVms) : MaxVms;
 // nothing until affinity labels exist; each workflow session then adds one dedicated VM.
 // Capping the session term at AgentCap stops the reserve being provisioned as idle VMs;
 // the CI term is floored at the reserve while CI is queued so those VMs are actually made.
-int CiTier(int n) => n <= 0 ? 0 : Math.Min(6, (n + CiJobsPerVm - 1) / CiJobsPerVm);
+int CiTier(int n) => ScalerRules.CiTier(n, CiJobsPerVm, CiMaxVms);
 int DesiredVms() => Math.Min(
     Math.Min(Sessions(), AgentCap())
     + Math.Max(CiTier(CiDemand()), CiDemand() > 0 ? ReservedCiVms : 0),
@@ -1286,6 +1350,7 @@ _ = Task.Run(async () =>
                 }
             }
 
+            await SweepDeadRunners();
             await Evaluate("timer");
         }
         catch (Exception e) { log.LogError("reconcile loop: {m}", e.Message); }

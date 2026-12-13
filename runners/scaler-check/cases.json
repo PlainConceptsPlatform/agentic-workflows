@@ -1,0 +1,34 @@
+{
+  "$comment": "Cases of ScalerRules.cs of the scaler. scaler-check runs them: dotnet run --project runners/scaler-check -- runners/scaler-check/cases.json",
+  "sweepLabels": ["agents-arc", "agents-aw"],
+  "sweep": [
+    { "why": "an offline runner whose VM is gone is removed", "runners": [{"id": 1, "name": "i7-1700000000", "status": "offline", "busy": false, "labels": ["self-hosted", "Linux", "agents-arc"]}], "live": ["i3-"], "limit": 15, "max": 10, "expect": [1] },
+    { "why": "a busy runner is never removed", "runners": [{"id": 2, "name": "i7-1700000000", "status": "offline", "busy": true, "labels": ["self-hosted", "Linux", "agents-arc"], "offlineMinutes": 999}], "live": [], "limit": 15, "max": 10, "expect": [] },
+    { "why": "an online runner is never removed", "runners": [{"id": 3, "name": "i7-1700000000", "status": "online", "busy": false, "labels": ["self-hosted", "Linux", "agents-arc"], "offlineMinutes": 999}], "live": [], "limit": 15, "max": 10, "expect": [] },
+    { "why": "a runner whose VM is alive is never removed, however long it has been offline", "runners": [{"id": 4, "name": "i3-1700000000", "status": "offline", "busy": false, "labels": ["self-hosted", "Linux", "agents-arc"], "offlineMinutes": 999}], "live": ["i3-"], "limit": 15, "max": 10, "expect": [] },
+    { "why": "a runner without a label of the fleet is never removed", "runners": [{"id": 5, "name": "i7-1700000000", "status": "offline", "busy": false, "labels": ["self-hosted", "other"], "offlineMinutes": 999}], "live": [], "limit": 15, "max": 10, "expect": [] },
+    { "why": "a runner the scaler did not name is removed once offline past the limit", "runners": [{"id": 6, "name": "old-runner", "status": "offline", "busy": false, "labels": ["self-hosted", "Linux", "agents-arc"], "offlineMinutes": 20}], "live": [], "limit": 15, "max": 10, "expect": [6] },
+    { "why": "a runner the scaler did not name is kept while offline under the limit", "runners": [{"id": 7, "name": "old-runner", "status": "offline", "busy": false, "labels": ["self-hosted", "Linux", "agents-arc"], "offlineMinutes": 5}], "live": [], "limit": 15, "max": 10, "expect": [] },
+    { "why": "a runner the scaler did not name and has not seen offline before is kept", "runners": [{"id": 8, "name": "old-runner", "status": "offline", "busy": false, "labels": ["self-hosted", "Linux", "agents-arc"]}], "live": [], "limit": 15, "max": 10, "expect": [] },
+    { "why": "the prefix of a live VM does not protect a VM with a longer id", "runners": [{"id": 9, "name": "i12-1700000000", "status": "offline", "busy": false, "labels": ["self-hosted", "Linux", "agents-arc"]}], "live": ["i1-"], "limit": 15, "max": 10, "expect": [9] },
+    { "why": "an attack runner whose VM is gone is removed", "runners": [{"id": 10, "name": "a2-1700000000", "status": "offline", "busy": false, "labels": ["self-hosted", "agents-aw"]}], "live": ["i2-"], "limit": 15, "max": 10, "expect": [10] },
+    { "why": "one sweep removes no more than the cap", "runners": [{"id": 11, "name": "i7-1", "status": "offline", "busy": false, "labels": ["self-hosted", "Linux", "agents-arc"]}, {"id": 12, "name": "i8-1", "status": "offline", "busy": false, "labels": ["self-hosted", "Linux", "agents-arc"]}, {"id": 13, "name": "i9-1", "status": "offline", "busy": false, "labels": ["self-hosted", "Linux", "agents-arc"]}], "live": [], "limit": 15, "max": 2, "expect": [11, 12] },
+    { "why": "a cap of 0 turns the sweep off", "runners": [{"id": 14, "name": "i7-1", "status": "offline", "busy": false, "labels": ["self-hosted", "Linux", "agents-arc"]}], "live": [], "limit": 15, "max": 0, "expect": [] }
+  ],
+  "ciTier": [
+    { "why": "no demand, no VM", "demand": 0, "perVm": 4, "ciMax": 6, "expect": 0 },
+    { "why": "1 to 4 jobs share one VM", "demand": 4, "perVm": 4, "ciMax": 6, "expect": 1 },
+    { "why": "5 jobs need 2 VMs", "demand": 5, "perVm": 4, "ciMax": 6, "expect": 2 },
+    { "why": "the CI ceiling holds", "demand": 100, "perVm": 4, "ciMax": 6, "expect": 6 },
+    { "why": "a CI ceiling of 10 lets CI reach 10", "demand": 30, "perVm": 2, "ciMax": 10, "expect": 10 },
+    { "why": "2 jobs a VM: 7 jobs need 4 VMs", "demand": 7, "perVm": 2, "ciMax": 10, "expect": 4 },
+    { "why": "a CI ceiling of 3 holds below MAX_VMS", "demand": 30, "perVm": 2, "ciMax": 3, "expect": 3 }
+  ],
+  "ciMaxVms": [
+    { "why": "empty means MAX_VMS", "setting": "", "max": 10, "expect": 10 },
+    { "why": "unset means MAX_VMS", "setting": null, "max": 6, "expect": 6 },
+    { "why": "a lower value wins", "setting": "4", "max": 10, "expect": 4 },
+    { "why": "never more than MAX_VMS", "setting": "20", "max": 10, "expect": 10 },
+    { "why": "never below 0", "setting": "-1", "max": 10, "expect": 0 }
+  ]
+}
