@@ -92,8 +92,8 @@ jobs:
           sub=$(az account show --query id -o tsv)
           echo "::add-mask::$sub"
           echo "== resources whose name starts with pkr, and resource groups Packer makes =="
-          az rest --method get --url "https://management.azure.com/subscriptions/$sub/resources?\$filter=startswith(name,'pkr')&\$expand=createdTime&api-version=2021-04-01" \
-            --query "value[].{name:name,type:type,group:split(id,'/')[4],created:createdTime,id:id}" -o json > pkr.json
+          az rest --method get --url "https://management.azure.com/subscriptions/$sub/resources?\$filter=substringof('pkr',name)&\$expand=createdTime&api-version=2021-04-01" \
+            -o json | jq '[.value[] | select(.name|startswith("pkr")) | {name,type,group:(.id|split("/")[4]),created:.createdTime,id}]' > pkr.json
           az group list --query "[?starts_with(name,'pkr-Resource-Group')].{name:name,created:tags.createdTime,location:location}" -o table
           jq -r '.[] | "\(.name)\t\(.type)\t\(.group)\t\(.created)"' pkr.json | column -t -s $'\t'
           echo "== power state of the pkr VMs =="
@@ -110,11 +110,12 @@ jobs:
           for g in $(az sig list --query "[].[resourceGroup,name]" -o tsv | tr '\t' '/'); do
             for d in $(az sig image-definition list -g "${g%%/*}" -r "${g##*/}" --query "[].name" -o tsv); do
               az sig image-version list -g "${g%%/*}" -r "${g##*/}" -i "$d" \
-                --query "[].{gallery:'${g##*/}',image:'$d',version:name,source:storageProfile.source.id,osSource:storageProfile.osDiskImage.source.id,created:publishingProfile.publishedDate}" -o json
+                --query "[].{gallery:'${g##*/}',image:'$d',version:name,source:storageProfile.source.id,vmSource:storageProfile.source.virtualMachineId,osSource:storageProfile.osDiskImage.source.id,created:publishingProfile.publishedDate}" -o json
             done
           done > versions.json
-          jq -s 'add // [] | .[] | "gallery \(.gallery)/\(.image) \(.version) published \(.created) source=\((.source // .osSource // "none")|split("/")|last)"' -r versions.json
+          jq -s 'add // [] | .[] | "gallery \(.gallery)/\(.image) \(.version) published \(.created) source=\((.source // .vmSource // .osSource // "none")|split("/")|last)"' -r versions.json
           for id in $ids; do jq -s 'add // []' versions.json | tr 'A-Z' 'a-z' | grep -qF "$id" && echo "a gallery version references ${id##*/}"; done
+          echo "managed images: $(az image list --query 'length(@)' -o tsv)"
           az image list --query "[].{name:name,group:resourceGroup,source:sourceVirtualMachine.id}" -o json | jq -r '.[] | "managed image \(.name) source=\((.source // "none")|split("/")|last)"'
           echo "== reference check done (no line above saying 'references' means nothing references them) =="
 
