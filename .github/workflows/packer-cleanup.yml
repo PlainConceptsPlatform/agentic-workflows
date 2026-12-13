@@ -1,0 +1,76 @@
+name: Packer cleanup
+# Dispatch only, and only with confirm=delete-packer-leftovers. Deletes exactly the 18 resources
+# three failed Packer builds left in agentrunner-pro-rg-01 on 2026-09-29 (3 deallocated
+# Standard_D2ads_v5 VMs with their OS disks, NICs, public IPs, NSGs and VNets), and nothing else.
+# The scaler-diagnostic workflow lists them and checks that nothing references them: not the
+# VMSS model (gallery image 1.0.7, subnet agentrunner-pro-vnet-01/runners), not the gallery
+# version (its source is pkrvmetey1rzrx7, which is gone), no managed image, no workflow.
+# Before deleting, this job checks again that the VMSS does not reference any of them and that
+# each VM is deallocated; it stops if not. The subscription id is read at run time.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type delete-packer-leftovers to delete the 18 listed resources
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packer-cleanup
+  cancel-in-progress: false
+
+jobs:
+  delete:
+    name: Delete the Packer leftovers
+    if: ${{ inputs.confirm == 'delete-packer-leftovers' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RG: agentrunner-pro-rg-01
+      # Each build's suffix; every resource below is pkr<kind><suffix>.
+      SUFFIXES: jx5cs4w94k ngkcbfotba eo17g617l1
+    steps:
+      - name: Azure login
+        env:
+          AZ_CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          AZ_CLIENT_SECRET: ${{ secrets.SECRET_ID }}
+          AZ_TENANT_ID: ${{ secrets.TENANT_ID }}
+        run: az login --service-principal -u "$AZ_CLIENT_ID" -p "$AZ_CLIENT_SECRET" --tenant "$AZ_TENANT_ID" -o none
+
+      - name: Check again
+        run: |
+          set -euo pipefail
+          vmss=$(az vmss show -g "$RG" -n agentrunner-vmss-01 -o json | tr 'A-Z' 'a-z')
+          for s in $SUFFIXES; do
+            if echo "$vmss" | grep -q "$s"; then echo "::error::the VMSS references $s"; exit 1; fi
+            power=$(az vm get-instance-view -g "$RG" -n "pkrvm$s" --query "instanceView.statuses[?starts_with(code,'PowerState/')].code | [0]" -o tsv)
+            echo "pkrvm$s: $power"
+            [ "$power" = "PowerState/deallocated" ] || { echo "::error::pkrvm$s is not deallocated"; exit 1; }
+          done
+
+      - name: Delete, in dependency order
+        run: |
+          set -euo pipefail
+          sub=$(az account show --query id -o tsv)
+          echo "::add-mask::$sub"
+          base="/subscriptions/$sub/resourceGroups/$RG/providers"
+          del() { echo "deleting ${1##*/}"; az resource delete --ids "$1" -o none; }
+          for s in $SUFFIXES; do del "$base/Microsoft.Compute/virtualMachines/pkrvm$s"; done
+          for s in $SUFFIXES; do del "$base/Microsoft.Compute/disks/pkros$s"; done
+          for s in $SUFFIXES; do del "$base/Microsoft.Network/networkInterfaces/pkrni$s"; done
+          for s in $SUFFIXES; do del "$base/Microsoft.Network/publicIPAddresses/pkrip$s"; done
+          for s in $SUFFIXES; do del "$base/Microsoft.Network/networkSecurityGroups/pkrsg$s"; done
+          for s in $SUFFIXES; do del "$base/Microsoft.Network/virtualNetworks/pkrvn$s"; done
+
+      - name: What is left
+        if: always()
+        continue-on-error: true
+        run: |
+          az resource list -g "$RG" --query "[?starts_with(name,'pkr')].{name:name,type:type}" -o table
+          az vm list-usage -l northeurope -o table | grep -iE "Total Regional vCPUs|DADSv5|Name "
+
+      - name: Azure logout
+        if: always()
+        run: az logout || true
