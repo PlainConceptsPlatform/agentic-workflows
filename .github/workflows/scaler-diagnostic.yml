@@ -85,6 +85,12 @@ jobs:
             [ "$i" -lt "$SAMPLES" ] && sleep 30
           done
 
+      - name: Easy Auth paths (read only)
+        continue-on-error: true
+        run: |
+          az webapp auth show -g agentrunner-pro-rg-01 -n agentrunner-scaler-01 \
+            --query "{enabled:properties.platform.enabled,requireAuthentication:properties.globalValidation.requireAuthentication,unauthenticated:properties.globalValidation.unauthenticatedClientAction,excludedPaths:properties.globalValidation.excludedPaths}" -o json
+
       - name: Boot logs (read only)
         continue-on-error: true
         run: |
