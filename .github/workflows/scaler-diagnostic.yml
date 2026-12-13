@@ -1,0 +1,74 @@
+name: Scaler diagnostic
+# Read only. Prints the fleet state when the runner pool looks short: VMSS capacity and
+# instance states, the regional vCPU quota and every VM that uses it, recent VMSS
+# operations, the scaler's /status (counts, ledger, leases, VM heartbeats) and the last
+# scaler log lines. It changes nothing and never prints a secret: the VM token is masked.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    name: Diagnose
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Azure login
+        env:
+          AZ_CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          AZ_CLIENT_SECRET: ${{ secrets.SECRET_ID }}
+          AZ_TENANT_ID: ${{ secrets.TENANT_ID }}
+        run: az login --service-principal -u "$AZ_CLIENT_ID" -p "$AZ_CLIENT_SECRET" --tenant "$AZ_TENANT_ID" -o none
+
+      - name: Capacity and quota
+        continue-on-error: true
+        run: |
+          set +e
+          az vmss list --query "[].{name:name,rg:resourceGroup,sku:sku.name,capacity:sku.capacity,location:location}" -o table
+          az vm list-usage -l northeurope -o table | grep -iE "Total Regional|DADSv5|Name "
+          echo "== every VM in the subscription (who uses the quota) =="
+          az vm list -d --query "[].{name:name,rg:resourceGroup,size:hardwareProfile.vmSize,power:powerState,location:location}" -o table
+          echo "== VMSS instances in every scale set =="
+          for s in $(az vmss list --query "[].[resourceGroup,name]" -o tsv | tr '\t' '/'); do
+            echo "-- $s"; az vmss list-instances -g "${s%%/*}" -n "${s##*/}" --expand instanceView \
+              --query "[].{id:instanceId,prov:provisioningState,power:instanceView.statuses[1].code,name:osProfile.computerName,size:sku.name}" -o table
+          done
+
+      - name: Recent VMSS operations
+        continue-on-error: true
+        run: |
+          set +e
+          az monitor activity-log list -g agentrunner-pro-rg-01 --offset 3h \
+            --query "[?contains(operationName.value,'virtualMachineScaleSets')].{time:eventTimestamp,op:operationName.localizedValue,status:status.value,sub:subStatus.value,msg:properties.statusMessage}" -o json | head -c 12000
+
+      - name: Scaler status
+        continue-on-error: true
+        run: |
+          set +e
+          tok=$(az webapp config appsettings list -g agentrunner-pro-rg-01 -n agentrunner-scaler-01 --query "[?name=='VM_TOKEN'].value | [0]" -o tsv)
+          echo "::add-mask::$tok"
+          host=$(az webapp show -g agentrunner-pro-rg-01 -n agentrunner-scaler-01 --query defaultHostName -o tsv)
+          curl -s -H "Authorization: Bearer $tok" "https://$host/status" > status.json
+          jq '{demand,sessions,ciDemand,agentCap,reservedCi,leased,desired,maxVms,azure,fruitlessCycles,reuse,vms,leases,
+               queued: ([.jobs[]|select(.Status=="queued")]|length), running: ([.jobs[]|select(.Status=="in_progress")]|length),
+               queuedByRepo: ([.jobs[]|select(.Status=="queued")]|group_by(.Repo)|map({(.[0].Repo): length})|add)}' status.json
+          echo "== app settings (names and the scaling values only) =="
+          az webapp config appsettings list -g agentrunner-pro-rg-01 -n agentrunner-scaler-01 \
+            --query "[?contains('MAX_VMS CI_JOBS_PER_VM CI_MAX_VMS RESERVED_CI_VMS AGENT_MIN_VMS AGENT_WAIT_MINUTES RUNNER_SWEEP_MAX RUNNER_SWEEP_OFFLINE_MINUTES VMSS_NAME', name)].{name:name,value:value}" -o table
+
+      - name: Scaler log
+        continue-on-error: true
+        run: |
+          set +e
+          az webapp log download -g agentrunner-pro-rg-01 -n agentrunner-scaler-01 --log-file logs.zip -o none
+          mkdir logs && unzip -q logs.zip -d logs
+          find logs -type f \( -name '*docker*.log' -o -name '*.txt' -o -name '*.log' \) -newermt '-4 hours' -print0 \
+            | xargs -0 cat 2>/dev/null \
+            | grep -iE "scal|desired|capacity|instance|fruitless|dead|zombie|delete|quota|lease|error|fail|warn" \
+            | grep -viE "token|secret|password|encoded_jit" | tail -n 300
+
+      - name: Azure logout
+        if: always()
+        run: az logout || true
