@@ -1,0 +1,49 @@
+name: Scaler auth, heartbeat path
+# Dispatch only, and only with confirm=exclude-vm-heartbeat. Adds /vm/heartbeat to the Easy Auth
+# excluded paths of agentrunner-scaler-01, next to /vm/jit and /vm/done. Without it Easy Auth
+# answers every VM heartbeat with a redirect to the login page, so the scaler never sees one.
+# The route still requires the VM bearer token in the app (VmAuthorized), like /vm/jit. Nothing
+# else in the auth settings changes, and they are not printed (only the excluded paths are).
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type exclude-vm-heartbeat to apply
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  auth:
+    name: Exclude /vm/heartbeat from Easy Auth
+    if: ${{ inputs.confirm == 'exclude-vm-heartbeat' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Azure login
+        env:
+          AZ_CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          AZ_CLIENT_SECRET: ${{ secrets.SECRET_ID }}
+          AZ_TENANT_ID: ${{ secrets.TENANT_ID }}
+        run: az login --service-principal -u "$AZ_CLIENT_ID" -p "$AZ_CLIENT_SECRET" --tenant "$AZ_TENANT_ID" -o none
+
+      - name: Add the path
+        run: |
+          set -euo pipefail
+          sub=$(az account show --query id -o tsv); echo "::add-mask::$sub"
+          url="https://management.azure.com/subscriptions/$sub/resourceGroups/agentrunner-pro-rg-01/providers/Microsoft.Web/sites/agentrunner-scaler-01/config/authsettingsV2?api-version=2023-01-01"
+          umask 077
+          az rest --method get --url "$url" -o json > "$RUNNER_TEMP/auth.json"
+          echo "before: $(jq -c '.properties.globalValidation.excludedPaths' "$RUNNER_TEMP/auth.json")"
+          if jq -e '.properties.globalValidation.excludedPaths | index("/vm/heartbeat")' "$RUNNER_TEMP/auth.json" >/dev/null; then
+            echo "already excluded"; exit 0
+          fi
+          jq '{properties: .properties} | .properties.globalValidation.excludedPaths += ["/vm/heartbeat"]' "$RUNNER_TEMP/auth.json" > "$RUNNER_TEMP/auth.new.json"
+          az rest --method put --url "$url" --body @"$RUNNER_TEMP/auth.new.json" -o none
+          rm -f "$RUNNER_TEMP/auth.json" "$RUNNER_TEMP/auth.new.json"
+          echo "after: $(az rest --method get --url "$url" --query properties.globalValidation.excludedPaths -o json | jq -c .)"
+
+      - name: Azure logout
+        if: always()
+        run: az logout || true
