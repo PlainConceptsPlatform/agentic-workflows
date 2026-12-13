@@ -56,7 +56,7 @@ jobs:
           if grep -q '__VM_TOKEN__' "$out"; then echo "::error::token not substituted"; exit 1; fi
           az vmss update -g agentrunner-pro-rg-01 -n agentrunner-vmss-01 \
             --set virtualMachineProfile.osProfile.customData="$(base64 -w0 "$out")" \
-            --set virtualMachineProfile.diagnosticsProfile.bootDiagnostics.enabled=true \
+            --set virtualMachineProfile.diagnosticsProfile='{"bootDiagnostics":{"enabled":true}}' \
             -o none
           rm -f "$out"
           echo "model updated: cloud-init from $(git rev-parse --short HEAD), boot diagnostics on"
