@@ -63,12 +63,32 @@ foreach (var c in cases["superseded"]!.AsArray())
 }
 foreach (var c in cases["deadVm"]!.AsArray())
 {
-    TimeSpan M(string k) => TimeSpan.FromMinutes(c![k]!.GetValue<int>());
-    var got = ScalerRules.DeadVm(c!["online"]!.GetValue<bool>(), c["busy"]!.GetValue<bool>(), M("seen"),
-                               c["hb"] is null ? null : M("hb"), c["state"]?.GetValue<string>(), M("stateFor"),
-                               TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(5));
+    TimeSpan? M(string k) => c![k] is null ? null : TimeSpan.FromMinutes(c[k]!.GetValue<int>());
+    var got = ScalerRules.DeadVm(c!["online"]!.GetValue<bool>(), c["busy"]!.GetValue<bool>(), M("seen")!.Value,
+                         M("contact"), M("jit"), c["runnerSeen"]!.GetValue<bool>(),
+                         TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(5));
     var want = c["expect"]?.GetValue<string>();
     Check(got == want, $"deadVm: {c["why"]}: got {got ?? "null"}");
+}
+foreach (var c in cases["capacityTarget"]!.AsArray())
+{
+    var got = ScalerRules.CapacityTarget(c!["capacity"]!.GetValue<int>(), c["desired"]!.GetValue<int>(), c["max"]!.GetValue<int>());
+    Check(got == c["expect"]?.GetValue<int>(), $"capacityTarget: {c["why"]}: got {got?.ToString() ?? "null"}");
+}
+foreach (var c in cases["armBackoff"]!.AsArray())
+{
+    var got = ScalerRules.ArmBackoff(c!["retryAfter"]?.GetValue<string>());
+    Check(got == TimeSpan.FromSeconds(c["expect"]!.GetValue<int>()), $"armBackoff: {c["why"]}: got {got}");
+}
+foreach (var c in cases["stuckCreating"]!.AsArray())
+{
+    var got = ScalerRules.StuckCreating(c!["state"]!.GetValue<string>(), TimeSpan.FromMinutes(c["for"]!.GetValue<int>()), TimeSpan.FromMinutes(10));
+    Check(got == c["expect"]!.GetValue<bool>(), $"stuckCreating: {c["why"]}: got {got}");
+}
+foreach (var c in cases["vmOfRunner"]!.AsArray())
+{
+    var got = ScalerRules.VmOfRunner(c!["name"]?.GetValue<string>());
+    Check(got == c["expect"]?.GetValue<string>(), $"vmOfRunner: {c["why"]}: got {got ?? "null"}");
 }
 foreach (var c in cases["agentMinVms"]!.AsArray())
 {

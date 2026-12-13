@@ -58,6 +58,14 @@ app rides on for free.
   and once the oldest queued agent run has waited `AGENT_WAIT_MINUTES` (default 15) they may
   use every VM again, so a CI burst never starves agent runs.
 - Oldest first: a free VM leases the oldest queued run, so a newer run never passes an older one.
+- One capacity write per change: the scaler sets the VMSS capacity only when it is below the
+  target (the capacity already counts instances being created). Job events fold into one
+  evaluation every 15 s, Azure reads are kept 15 s, and after a 429 no write goes out until
+  Retry-After has passed. Writing on every event got the subscription throttled.
+- A VM is dead only after 10 minutes with no contact (a heartbeat, a request for work, or its
+  runner seen online or named by a job event), or when a runner it was given 5 minutes ago never
+  came up. A busy or online runner always keeps its VM. An instance still Creating or Updating
+  after 10 minutes is deleted and replaced.
 - Every reconcile pass lists the queued and in-progress runs of the watched repos (3 pages of
   100 each) and adds any queued fleet job the ledger is missing, so a missed webhook never
   orphans a run.

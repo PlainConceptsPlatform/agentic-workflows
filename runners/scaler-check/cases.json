@@ -59,15 +59,17 @@
     { "why": "a VM with no registration has nothing to remove", "prefix": "i5-", "runners": [{"id": 4, "name": "i6-100", "status": "offline", "busy": false, "labels": ["self-hosted", "agents-aw", "affinity-1-2-1"]}], "expect": [] }
   ],
   "deadVm": [
-    { "why": "a busy runner is never dead", "online": false, "busy": true, "seen": 60, "hb": 60, "state": "runner-running", "stateFor": 60, "expect": null },
-    { "why": "an online runner is not dead", "online": true, "busy": false, "seen": 60, "hb": 60, "state": "runner-starting", "stateFor": 60, "expect": null },
-    { "why": "no heartbeat yet, still booting", "online": false, "busy": false, "seen": 4, "hb": null, "state": null, "stateFor": 0, "expect": null },
-    { "why": "no heartbeat since it booted", "online": false, "busy": false, "seen": 11, "hb": null, "state": null, "stateFor": 0, "expect": "no heartbeat since it booted" },
-    { "why": "a stale heartbeat and no runner", "online": false, "busy": false, "seen": 60, "hb": 3, "state": "idle", "stateFor": 3, "expect": "heartbeat stale, no runner" },
-    { "why": "starting a runner past the start limit", "online": false, "busy": false, "seen": 60, "hb": 0, "state": "runner-starting", "stateFor": 6, "expect": "no live runner past the start timeout" },
-    { "why": "starting a runner within the start limit", "online": false, "busy": false, "seen": 60, "hb": 0, "state": "runner-starting", "stateFor": 2, "expect": null },
-    { "why": "a VM holding its lease between jobs is alive", "online": false, "busy": false, "seen": 60, "hb": 0, "state": "holding", "stateFor": 30, "expect": null },
-    { "why": "an idle VM waiting for work is alive", "online": false, "busy": false, "seen": 60, "hb": 0, "state": "idle", "stateFor": 4, "expect": null }
+    { "why": "a busy runner is never dead", "online": false, "busy": true, "seen": 60, "contact": 60, "jit": 60, "runnerSeen": false, "expect": null },
+    { "why": "an online runner is not dead", "online": true, "busy": false, "seen": 60, "contact": 60, "jit": 60, "runnerSeen": false, "expect": null },
+    { "why": "no contact yet, still booting", "online": false, "busy": false, "seen": 4, "contact": null, "jit": null, "runnerSeen": false, "expect": null },
+    { "why": "no contact since it booted", "online": false, "busy": false, "seen": 11, "contact": null, "jit": null, "runnerSeen": false, "expect": "no contact since it booted" },
+    { "why": "silent past the limit", "online": false, "busy": false, "seen": 60, "contact": 11, "jit": 40, "runnerSeen": true, "expect": "no contact past the silent limit" },
+    { "why": "a VM resetting after a 30 minute job is alive (no heartbeat needed)", "online": false, "busy": false, "seen": 60, "contact": 1, "jit": 32, "runnerSeen": true, "expect": null },
+    { "why": "a VM that ran many jobs keeps no old start time", "online": false, "busy": false, "seen": 300, "contact": 0, "jit": 0, "runnerSeen": false, "expect": null },
+    { "why": "a runner that never came up", "online": false, "busy": false, "seen": 60, "contact": 3, "jit": 6, "runnerSeen": false, "expect": "its runner never came up" },
+    { "why": "a runner within the start limit", "online": false, "busy": false, "seen": 60, "contact": 2, "jit": 2, "runnerSeen": false, "expect": null },
+    { "why": "a VM holding its lease between jobs is alive", "online": false, "busy": false, "seen": 60, "contact": 0, "jit": 30, "runnerSeen": true, "expect": null },
+    { "why": "an idle VM waiting for work is alive", "online": false, "busy": false, "seen": 60, "contact": 0, "jit": null, "runnerSeen": false, "expect": null }
   ],
   "agentMinVms": [
     { "why": "empty means a fifth of MAX_VMS", "setting": "", "max": 10, "expect": 2 },
@@ -80,5 +82,29 @@
     { "why": "the oldest run comes first, whatever the order learned", "queued": [49107600000, 49107577592, 49108000000], "leased": [], "expect": 49107577592 },
     { "why": "a leased run is skipped", "queued": [49107577592, 49107600000], "leased": [49107577592], "expect": 49107600000 },
     { "why": "nothing left to lease", "queued": [49107577592], "leased": [49107577592], "expect": null }
+  ],
+  "capacityTarget": [
+    { "why": "capacity at the target, instances still creating: no write", "capacity": 10, "desired": 10, "max": 10, "expect": null },
+    { "why": "a VM was deleted: one write back to the target", "capacity": 9, "desired": 10, "max": 10, "expect": 10 },
+    { "why": "never above MAX_VMS", "capacity": 8, "desired": 14, "max": 10, "expect": 10 },
+    { "why": "less wanted than there is: no write here (scale-down deletes chosen VMs)", "capacity": 10, "desired": 4, "max": 10, "expect": null }
+  ],
+  "armBackoff": [
+    { "why": "Retry-After is honoured", "retryAfter": "120", "expect": 120 },
+    { "why": "no Retry-After waits a minute", "retryAfter": null, "expect": 60 },
+    { "why": "at least 10 s", "retryAfter": "1", "expect": 10 },
+    { "why": "at most 10 min", "retryAfter": "3600", "expect": 600 }
+  ],
+  "stuckCreating": [
+    { "why": "Creating past the limit is stuck", "state": "Creating", "for": 11, "expect": true },
+    { "why": "Creating within the limit is not", "state": "Creating", "for": 3, "expect": false },
+    { "why": "Updating past the limit is stuck", "state": "Updating", "for": 12, "expect": true },
+    { "why": "a running VM is never stuck creating", "state": "Succeeded", "for": 99, "expect": false }
+  ],
+  "vmOfRunner": [
+    { "why": "a main-pool runner", "name": "i18668-1797190295", "expect": "18668" },
+    { "why": "an attack runner is not a main-pool VM", "name": "a17-1797190295", "expect": null },
+    { "why": "a runner the scaler did not name", "name": "ubuntu-latest-123", "expect": null },
+    { "why": "no runner yet", "name": null, "expect": null }
   ]
 }

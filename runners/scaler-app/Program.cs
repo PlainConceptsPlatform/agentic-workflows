@@ -102,6 +102,22 @@ var SilentLimit    = TimeSpan.FromMinutes(10);
 // The job loop kills a runner that got no job within RUNNER_START_TIMEOUT (120s); a VM still
 // "runner-starting" with no live runner this long is stuck, and is replaced.
 var StartLimit     = TimeSpan.FromMinutes(5);
+// An instance still Creating or Updating this long is stuck: it is deleted so the scale set makes a new one.
+var CreateLimit    = TimeSpan.FromMinutes(10);
+// Contact from each VM (a heartbeat, a request for work, its runner seen online or named by a job
+// event), when each VM was last given a runner, and whether that runner has been seen since.
+var vmContact     = new ConcurrentDictionary<string, DateTimeOffset>();
+var vmJitAt       = new ConcurrentDictionary<string, DateTimeOffset>();
+var vmRunnerSeen  = new ConcurrentDictionary<string, DateTimeOffset>();
+var creatingSince = new ConcurrentDictionary<string, DateTimeOffset>();
+// Azure throttling: after a 429 no write is sent until this time, and reads use the last answer.
+var armBackoffUntil = DateTimeOffset.MinValue;
+// Azure reads are kept this long: every job event used to read the scale set twice.
+var ArmReadCache = TimeSpan.FromSeconds(15);
+var armReads = new ConcurrentDictionary<string, (DateTimeOffset At, string Body)>();
+// Job events ask for an evaluation; one runs at most this often, so a burst of events is one pass.
+var EvaluateEvery = TimeSpan.FromSeconds(15);
+var evalPending = 0;
 // When the reconciler first saw each VM, for SilentLimit. A restart starts the count again.
 var vmFirstSeen = new ConcurrentDictionary<string, DateTimeOffset>();
 // The status of a leased run on GitHub, cached for a minute, so a VM whose run is over is
@@ -185,11 +201,13 @@ void ReleaseLocked(WorkflowLease l)
 // Record a liveness signal in vmHeartbeat only. It deliberately does NOT touch the lease's
 // LastActivity: that field means "last job served" and drives the idle grace, so updating
 // it on every poll/heartbeat would keep a finished run's lease alive forever.
-void TouchVm(string instanceId, string state, long? gen)
+// fresh starts the state's clock again even when the state repeats: each new runner is a new start.
+void TouchVm(string instanceId, string state, long? gen, bool fresh = false)
 {
+    vmContact[instanceId] = DateTimeOffset.UtcNow;
     lock (leaseLock)
     {
-        var since = vmHeartbeat.TryGetValue(instanceId, out var prev) && prev.State == state
+        var since = !fresh && vmHeartbeat.TryGetValue(instanceId, out var prev) && prev.State == state
             ? prev.StateSince : DateTimeOffset.UtcNow;
         vmHeartbeat[instanceId] = new VmHeartbeat(DateTimeOffset.UtcNow, state, since, gen ?? 0);
     }
@@ -224,12 +242,52 @@ async Task<string> ArmToken()
 
 async Task<HttpResponseMessage> Arm(HttpMethod method, string url, object? body = null)
 {
+    if (method != HttpMethod.Get && DateTimeOffset.UtcNow < armBackoffUntil)
+        return new HttpResponseMessage((System.Net.HttpStatusCode)429) { Content = new StringContent("held back: Azure is throttling") };
     using var req = new HttpRequestMessage(method, url);
     req.Headers.Authorization = new("Bearer", await ArmToken());
     if (body is not null)
         req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
-    return await http.SendAsync(req);
+    var resp = await http.SendAsync(req);
+    if ((int)resp.StatusCode == 429)
+    {
+        var wait = ScalerRules.ArmBackoff(resp.Headers.RetryAfter?.Delta is TimeSpan d ? ((int)d.TotalSeconds).ToString() : null);
+        armBackoffUntil = DateTimeOffset.UtcNow + wait;
+        log.LogWarning("azure throttled {m}; no writes for {s:F0}s", method, wait.TotalSeconds);
+    }
+    else if (method != HttpMethod.Get && resp.IsSuccessStatusCode) armReads.Clear();
+    return resp;
 }
+
+// An Azure read, answered from the last answer while it is under ArmReadCache old, while Azure
+// throttles, or when the read fails; it throws only when there is no answer at all.
+async Task<string> ArmRead(string url)
+{
+    var now = DateTimeOffset.UtcNow;
+    var cached = armReads.TryGetValue(url, out var hit);
+    if (cached && (now - hit.At < ArmReadCache || now < armBackoffUntil)) return hit.Body;
+    var resp = await Arm(HttpMethod.Get, url);
+    if (!resp.IsSuccessStatusCode)
+    {
+        if (cached) { log.LogWarning("azure read failed ({s}); using the answer from {t:HH:mm:ss}", (int)resp.StatusCode, hit.At); return hit.Body; }
+        resp.EnsureSuccessStatusCode();
+    }
+    var text = await resp.Content.ReadAsStringAsync();
+    armReads[url] = (now, text);
+    return text;
+}
+
+// A runner of a VM was seen (online, or named by a job event): the VM is alive and its runner came up.
+void SawRunner(string? runnerName)
+{
+    if (ScalerRules.VmOfRunner(runnerName) is not string vm) return;
+    var now = DateTimeOffset.UtcNow;
+    vmContact[vm] = now;
+    vmRunnerSeen[vm] = now;
+}
+
+// Job events ask for an evaluation; a loop runs one at most every EvaluateEvery.
+void RequestEvaluate() => Interlocked.Exchange(ref evalPending, 1);
 
 // GET a GitHub API URL with the org PAT; null on any non-success so callers treat null as
 // "unknown" and keep their current state rather than acting on a bad read.
@@ -287,16 +345,12 @@ async Task<IReadOnlyList<string>> WatchedReposAsync()
 
 async Task<int> Capacity()
 {
-    var resp = await Arm(HttpMethod.Get, $"{vmssUrl}?api-version={ArmApi}");
-    resp.EnsureSuccessStatusCode();
-    return JsonNode.Parse(await resp.Content.ReadAsStringAsync())!["sku"]!["capacity"]!.GetValue<int>();
+    return JsonNode.Parse(await ArmRead($"{vmssUrl}?api-version={ArmApi}"))!["sku"]!["capacity"]!.GetValue<int>();
 }
 
 async Task<List<(string Id, string State)>> Instances()
 {
-    var resp = await Arm(HttpMethod.Get, $"{vmssUrl}/virtualMachines?api-version={ArmApi}");
-    resp.EnsureSuccessStatusCode();
-    var node = JsonNode.Parse(await resp.Content.ReadAsStringAsync())!;
+    var node = JsonNode.Parse(await ArmRead($"{vmssUrl}/virtualMachines?api-version={ArmApi}"))!;
     return (node["value"] as JsonArray ?? [])
         .Select(v => (v!["instanceId"]!.GetValue<string>(),
                       v["properties"]?["provisioningState"]?.GetValue<string>() ?? "Unknown"))
@@ -628,8 +682,10 @@ async Task Evaluate(string reason)
             await DeleteInstance(failed.Id);
         }
 
-        if (active < desired)
-            await SetCapacity(Math.Min(active + (desired - active), MaxVms));
+        // One write when the capacity is short, not one per event: the capacity already counts the
+        // instances still being created, so they are not asked for again.
+        if (ScalerRules.CapacityTarget(await Capacity(), desired, MaxVms) is int target)
+            await SetCapacity(target);
         else if (active > desired)
         {
             // Scale down by lowering VMSS capacity — but only when no job is in flight.
@@ -953,7 +1009,7 @@ app.MapPost("/github", async (HttpRequest r) =>
             var key = new WorkflowKey(rrid, wrid, node["workflow_run"]?["run_attempt"]?.GetValue<int>() ?? 1);
             lock (leaseLock)
                 if (leasesByKey.TryGetValue(key, out var done)) ReleaseLocked(done);
-            _ = Task.Run(() => Evaluate("workflow_run:completed"));
+            RequestEvaluate();
         }
         return Results.Ok("ok");
     }
@@ -968,6 +1024,7 @@ app.MapPost("/github", async (HttpRequest r) =>
 
     var id = job["id"]!.GetValue<long>();
     var action = node["action"]!.GetValue<string>();
+    SawRunner(job["runner_name"]?.GetValue<string>());
     var repo = node["repository"]?["full_name"]?.GetValue<string>();
     var jobName = job["name"]?.GetValue<string>();
     var branch = job["head_branch"]?.GetValue<string>();
@@ -1005,7 +1062,7 @@ app.MapPost("/github", async (HttpRequest r) =>
     }
     SaveLedger();
     log.LogInformation("webhook: job {id} {a}; demand now {d}", id, action, Demand());
-    _ = Task.Run(() => Evaluate($"webhook:{action}"));
+    RequestEvaluate();
     return Results.Ok("ok");
 });
 
@@ -1016,6 +1073,8 @@ app.MapPost("/vm/jit", async (HttpRequest r) =>
     var instanceId = node["instanceId"]!.GetValue<string>();
     var clientGen = long.TryParse(r.Headers["X-Lease-Generation"], out var g) ? g : (long?)null;
     var known = (await Instances()).Any(i => i.Id == instanceId);
+    // A VM newer than the cached instance list: read the list again, unless Azure is throttling.
+    if (!known && DateTimeOffset.UtcNow >= armBackoffUntil) { armReads.Clear(); known = (await Instances()).Any(i => i.Id == instanceId); }
     if (!known) { log.LogWarning("jit request from unknown instance {id}", instanceId); return Results.Unauthorized(); }
 
     // A VM asks for work. Under the lease lock we decide: serve this VM's own run (or hold
@@ -1115,7 +1174,9 @@ app.MapPost("/vm/jit", async (HttpRequest r) =>
     await RemoveDeadRegistrations($"i{instanceId}-");
     var jit = await MintJit($"i{instanceId}-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}", jitLabels);
     if (jit is null) return Results.StatusCode(502);
-    TouchVm(instanceId, "runner-starting", lease?.Generation);
+    TouchVm(instanceId, "runner-starting", lease?.Generation, fresh: true);
+    vmJitAt[instanceId] = DateTimeOffset.UtcNow;
+    vmRunnerSeen.TryRemove(instanceId, out _);
     r.HttpContext.Response.Headers["X-Lease-Generation"] = (lease?.Generation ?? 0).ToString();
     log.LogInformation("jit issued to instance {id} (labels={l}, gen={g})", instanceId, string.Join(",", jitLabels), lease?.Generation ?? 0);
     return Results.Text(jit);
@@ -1290,6 +1351,7 @@ _ = Task.Run(async () =>
                 var runnerList = await OnlineRunners();
                 if (runnerList is null) log.LogWarning("online runner fetch failed; no VM is judged dead this sweep");
                 var online = runnerList?.Keys.ToHashSet() ?? [];
+                foreach (var n in online) SawRunner(n);
 
                 var now = DateTimeOffset.UtcNow;
                 foreach (var (vm, lease) in leasesByVm.ToList())
@@ -1297,7 +1359,7 @@ _ = Task.Run(async () =>
                     var hasRunner = online.Any(n => n.StartsWith($"i{vm}-"));
                     var hb = vmHeartbeat.TryGetValue(vm, out var h) ? h : (VmHeartbeat?)null;
                     // Liveness: heartbeat when we have one, else LastActivity (legacy job.sh).
-                    var livenessStale = hb is not null ? now - hb.Last > HeartbeatStale
+                    var livenessStale = vmContact.TryGetValue(vm, out var lastContact) ? now - lastContact > SilentLimit
                                                        : now - lease.LastActivity > LeaseGrace;
                     var gone = !alive.Contains(vm);
                     var expired = now - lease.LastActivity > TimeSpan.FromHours(2);
@@ -1336,14 +1398,25 @@ _ = Task.Run(async () =>
                     if (!alive.Contains(vm)) vmHeartbeat.TryRemove(vm, out _);
                 if (runnerList is not null)
                 {
+                    // An instance stuck Creating or Updating holds a slot and never serves: replace it.
+                    foreach (var inst in await Instances())
+                    {
+                        if (inst.State is not ("Creating" or "Updating")) { creatingSince.TryRemove(inst.Id, out _); continue; }
+                        var since = creatingSince.GetOrAdd(inst.Id, now);
+                        if (!ScalerRules.StuckCreating(inst.State, now - since, CreateLimit)) continue;
+                        log.LogWarning("deleting VM {vm}: {s} for {m:F0} minutes", inst.Id, inst.State, (now - since).TotalMinutes);
+                        await DeleteInstance(inst.Id);
+                        creatingSince.TryRemove(inst.Id, out _);
+                    }
                     foreach (var inst in (await Instances()).Where(i => i.State == "Succeeded"))
                     {
                         var vm = inst.Id;
                         var seen = vmFirstSeen.GetOrAdd(vm, now);
                         var hb = vmHeartbeat.TryGetValue(vm, out var h) ? h : null;
                         var why = ScalerRules.DeadVm(online.Any(n => n.StartsWith($"i{vm}-")), RunsJob(runnerList, vm), now - seen,
-                                                    hb is null ? null : now - hb.Last, hb?.State, hb is null ? TimeSpan.Zero : now - hb.StateSince,
-                                                    HeartbeatStale, SilentLimit, StartLimit);
+                                           vmContact.TryGetValue(vm, out var met) ? now - met : null,
+                                           vmJitAt.TryGetValue(vm, out var jitAt) ? now - jitAt : null,
+                                           vmRunnerSeen.ContainsKey(vm), SilentLimit, StartLimit);
                         if (why is null) continue;
                         if (await DeleteUnlessBusy(vm, $"dead VM: {why}"))
                         {
@@ -1461,6 +1534,16 @@ _ = Task.Run(async () =>
             await Evaluate("timer");
         }
         catch (Exception e) { log.LogError("reconcile loop: {m}", e.Message); }
+    }
+});
+
+// Coalesced evaluations: job events set evalPending, and one pass runs at most every EvaluateEvery.
+_ = Task.Run(async () =>
+{
+    while (true)
+    {
+        await Task.Delay(EvaluateEvery);
+        if (Interlocked.Exchange(ref evalPending, 0) == 1) await Evaluate("events");
     }
 });
 

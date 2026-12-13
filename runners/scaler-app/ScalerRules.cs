@@ -121,20 +121,48 @@ public static class ScalerRules
 
     /// <summary>
     /// Why a running VM is dead and is deleted, or null when it is not. A VM whose runner is busy or
-    /// online is never dead. A VM is dead when it has sent no heartbeat for <paramref name="bootGrace"/>
-    /// since the scaler first saw it, when its heartbeat went stale, or when it has been starting a
-    /// runner for longer than <paramref name="startLimit"/> (the job loop gives up after
-    /// RUNNER_START_TIMEOUT, so a VM still starting long after that is stuck).
+    /// online is never dead. Contact is anything that shows the VM's job loop is alive: a heartbeat,
+    /// a request for work, or its runner seen online or named by a job event. Heartbeats alone did
+    /// not do: when they did not arrive, a VM that had just finished a job looked dead. A VM is dead
+    /// when it has had no contact for <paramref name="silentLimit"/> (counted from when the scaler
+    /// first saw it if it never made contact), or when it was given a runner more than
+    /// <paramref name="startLimit"/> ago and that runner was never seen (the job loop gives a runner
+    /// 120 s to get a job, then asks again).
     /// </summary>
-    public static string? DeadVm(bool runnerOnline, bool runnerBusy, TimeSpan seenFor, TimeSpan? sinceHeartbeat, string? state,
-                                 TimeSpan stateFor, TimeSpan heartbeatStale, TimeSpan bootGrace, TimeSpan startLimit)
+    public static string? DeadVm(bool runnerOnline, bool runnerBusy, TimeSpan seenFor, TimeSpan? sinceContact,
+                                 TimeSpan? sinceJit, bool runnerSeenSinceJit, TimeSpan silentLimit, TimeSpan startLimit)
     {
         if (runnerBusy || runnerOnline) return null;
-        if (sinceHeartbeat is null) return seenFor > bootGrace ? "no heartbeat since it booted" : null;
-        if (sinceHeartbeat > heartbeatStale) return "heartbeat stale, no runner";
-        if (state == "runner-starting" && stateFor > startLimit) return "no live runner past the start timeout";
+        if (sinceContact is null) return seenFor > silentLimit ? "no contact since it booted" : null;
+        if (sinceContact > silentLimit) return "no contact past the silent limit";
+        if (sinceJit is not null && !runnerSeenSinceJit && sinceJit > startLimit) return "its runner never came up";
         return null;
     }
+
+    /// <summary>
+    /// The capacity to set on the scale set, or null when no write is needed. The capacity already
+    /// counts instances that are still being created, so the scaler writes only when it is below
+    /// what it wants (never above MAX_VMS). Scaling down deletes chosen VMs and never comes here.
+    /// One write per change, not one per event: a write on every job event got the scale set
+    /// throttled by Azure (429), and then no VM could be added or read.
+    /// </summary>
+    public static int? CapacityTarget(int capacity, int desired, int maxVms)
+    {
+        var target = Math.Clamp(desired, 0, maxVms);
+        return capacity < target ? target : null;
+    }
+
+    /// <summary>How long to stop writing to Azure after it answered 429: its Retry-After in seconds when given, else 60 s, kept between 10 s and 10 min.</summary>
+    public static TimeSpan ArmBackoff(string? retryAfterSeconds) =>
+        TimeSpan.FromSeconds(Math.Clamp(int.TryParse(retryAfterSeconds, out var s) ? s : 60, 10, 600));
+
+    /// <summary>An instance stuck being created: still Creating or Updating past the limit. It is deleted, so the scale set makes a new one.</summary>
+    public static bool StuckCreating(string state, TimeSpan inStateFor, TimeSpan limit) =>
+        state is "Creating" or "Updating" && inStateFor > limit;
+
+    /// <summary>The VM instance id of a main-pool runner name ("i12-1700000000" gives "12"), or null.</summary>
+    public static string? VmOfRunner(string? name) =>
+        name is not null && name.StartsWith('i') && IsVmRunnerName(name) ? name[1..name.IndexOf('-')] : null;
 
     /// <summary>The time in a runner name the scaler gives ("i12-1700000000"), or -1.</summary>
     public static long RegistrationTime(string name)
