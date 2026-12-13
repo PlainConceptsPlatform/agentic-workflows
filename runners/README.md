@@ -43,6 +43,17 @@ app rides on for free.
   or the VMs cannot be read, and removes at most `RUNNER_SWEEP_MAX` per pass (default 10;
   0 turns it off). Each removal is logged with the runner's name, id and reason.
   `GH_PAT`'s "Self-hosted runners: rw" grant allows the removal.
+- One VM, one runner. Before a VM gets a new runner, its registrations that are not running
+  a job are removed, so a workflow run's lease never holds two registrations.
+- A lease ends with its run. A VM whose run GitHub reports completed (read from the run,
+  cached a minute) is released at once, and the run's stale queued entries are dropped;
+  otherwise the lease is kept 10 minutes after the last job it served.
+- Dead VMs are replaced. A running VM whose runner is neither busy nor online is deleted
+  (and its lease released) when it sent no heartbeat 10 minutes after the scaler first saw
+  it, when its heartbeat is stale, or when it has been starting a runner for over 5 minutes.
+- While CI jobs are queued, agent sessions take new leases only up to `MAX_VMS` minus the CI
+  share, `max(RESERVED_CI_VMS, ceil(queued / CI_JOBS_PER_VM))` up to `CI_MAX_VMS`. Leases
+  already held are never taken away.
 - Jobs beyond capacity wait in the GitHub queue on purpose.
 - The scaler never deletes a VM whose runner GitHub reports busy, and deletes nothing
   while the runner list cannot be read. Scale-down deletes chosen VMs the scaler last

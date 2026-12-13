@@ -91,6 +91,16 @@ var LeaseGrace = TimeSpan.FromMinutes(10);
 var HeartbeatStale = TimeSpan.FromMinutes(2);
 var ResetDeadline  = TimeSpan.FromMinutes(4);   // stuck in reset_state this long = corrupt
 var BootGrace      = TimeSpan.FromMinutes(5);   // no heartbeat yet: let a fresh VM boot
+// A VM that sent no heartbeat at all this long after the scaler first saw it is dead.
+var SilentLimit    = TimeSpan.FromMinutes(10);
+// The job loop kills a runner that got no job within RUNNER_START_TIMEOUT (120s); a VM still
+// "runner-starting" with no live runner this long is stuck, and is replaced.
+var StartLimit     = TimeSpan.FromMinutes(5);
+// When the reconciler first saw each VM, for SilentLimit. A restart starts the count again.
+var vmFirstSeen = new ConcurrentDictionary<string, DateTimeOffset>();
+// The status of a leased run on GitHub, cached for a minute, so a VM whose run is over is
+// released even when the workflow_run webhook was lost.
+var runStatusCache = new ConcurrentDictionary<WorkflowKey, (string? Status, DateTimeOffset At)>();
 // The sweep of dead runners: an offline runner of the fleet whose VM is gone, or that has been
 // offline this long, is removed from the organization. RUNNER_SWEEP_MAX caps the removals of one
 // sweep; 0 turns the sweep off.
@@ -482,6 +492,36 @@ async Task SweepDeadRunners()
     catch (Exception e) { log.LogWarning("runner sweep skipped: {m}", e.Message); }
 }
 
+// The status of a run on GitHub ("queued", "in_progress", "completed"), or null when it
+// cannot be read. Cached for a minute per run.
+async Task<string?> RunStatus(WorkflowKey key)
+{
+    if (runStatusCache.TryGetValue(key, out var c) && DateTimeOffset.UtcNow - c.At < TimeSpan.FromMinutes(1)) return c.Status;
+    var node = await GetJson($"https://api.github.com/repositories/{key.RepositoryId}/actions/runs/{key.RunId}");
+    var status = node?["status"]?.GetValue<string>();
+    runStatusCache[key] = (status, DateTimeOffset.UtcNow);
+    return status;
+}
+
+// One VM, one registration: before a VM gets a new runner, its registrations that are not
+// running a job are removed. The VM asks only once its previous runner has exited or been
+// killed, so they are dead, and a lease never holds two. Best effort: when the list cannot
+// be read the new runner is still minted, and the sweep removes the old one later.
+async Task RemoveDeadRegistrations(string vmPrefix)
+{
+    var runners = await AllRunners();
+    if (runners is null) { log.LogWarning("registrations of {p}: the runner list could not be read", vmPrefix); return; }
+    foreach (var old in ScalerRules.SupersededRegistrations(runners, vmPrefix))
+    {
+        using var del = new HttpRequestMessage(HttpMethod.Delete, $"https://api.github.com/{ghRunnerScope}/actions/runners/{old.Id}");
+        del.Headers.Authorization = new("Bearer", ghPat);
+        del.Headers.Accept.ParseAdd("application/vnd.github+json");
+        del.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
+        var resp = await http.SendAsync(del);
+        log.LogInformation("removed dead registration {name} (id={id}) before a new runner -> {s}", old.Name, old.Id, (int)resp.StatusCode);
+    }
+}
+
 bool RunsJob(Dictionary<string, bool> runners, string vm) =>
     runners.Any(r => r.Value && r.Key.StartsWith($"i{vm}-"));
 
@@ -519,10 +559,10 @@ int Sessions() =>
           .Count(k => !leasesByKey.ContainsKey(k));
 int CiDemand() => ledger.Count(kv => kv.Value.Status == "queued" && kv.Value.AffinityLabel is null);
 int Demand() => Sessions() + CiDemand();
-// How many VMs agent sessions may take right now. While CI is waiting, hold back the
-// reserve so CI keeps runners of its own; with no CI, agents may use the whole fleet
-// (nothing is held idle, so no boot/retire churn).
-int AgentCap() => CiDemand() > 0 ? Math.Max(0, MaxVms - ReservedCiVms) : MaxVms;
+// How many leases agent sessions may hold right now. While CI is waiting, CI keeps
+// max(RESERVED_CI_VMS, its tier) VMs and agents get the rest; with no CI, agents may use
+// the whole fleet (nothing is held idle, so no boot/retire churn). It caps new claims only.
+int AgentCap() => ScalerRules.AgentCap(MaxVms, ReservedCiVms, CiDemand(), CiJobsPerVm, CiMaxVms);
 // Unlabelled jobs (CI/Deploy) keep the historical per-CI_JOBS_PER_VM tiering (4) so this deploy changes
 // nothing until affinity labels exist; each workflow session then adds one dedicated VM.
 // Capping the session term at AgentCap stops the reserve being provisioned as idle VMs;
@@ -952,6 +992,12 @@ app.MapPost("/vm/jit", async (HttpRequest r) =>
     // retire), 204 = nothing to do (job.sh applies FIRST_WAIT/IDLE_LIMIT).
     WorkflowLease? lease = null;
     var serveCi = false;
+    // Whether the run this VM holds is over on GitHub, read before the lock (it is a network call).
+    string? heldRunStatus = null;
+    if (leasesByVm.TryGetValue(instanceId, out var heldBefore)
+        && !ledger.Any(kv => kv.Value.Status == "queued" && kv.Value.AffinityLabel == heldBefore.AffinityLabel
+                             && DateTimeOffset.UtcNow - kv.Value.UpdatedUtc < TimeSpan.FromMinutes(1)))
+        heldRunStatus = await RunStatus(heldBefore.Key);
     lock (leaseLock)
     {
         if (leasesByVm.TryGetValue(instanceId, out var held))
@@ -963,15 +1009,18 @@ app.MapPost("/vm/jit", async (HttpRequest r) =>
                 log.LogWarning("instance {id} sent stale lease generation {g} (current {c}); refusing", instanceId, clientGen, held.Generation);
                 return Results.StatusCode(409);
             }
-            if (ledger.Any(kv => kv.Value.Status == "queued" && kv.Value.AffinityLabel == held.AffinityLabel))
+            var step = ScalerRules.LeaseAction(
+                ledger.Any(kv => kv.Value.Status == "queued" && kv.Value.AffinityLabel == held.AffinityLabel),
+                ledger.Any(kv => kv.Value.Status == "in_progress" && kv.Value.AffinityLabel == held.AffinityLabel),
+                DateTimeOffset.UtcNow - held.LastActivity, LeaseGrace, heldRunStatus);
+            if (step == LeaseStep.Serve)
             {
                 lease = held with { LastActivity = DateTimeOffset.UtcNow, JobsCompleted = held.JobsCompleted + 1 };
                 leasesByVm[instanceId] = lease;
                 leasesByKey[held.Key] = lease;
                 SaveLeases();
             }
-            else if (ledger.Any(kv => kv.Value.Status == "in_progress" && kv.Value.AffinityLabel == held.AffinityLabel)
-                     || DateTimeOffset.UtcNow - held.LastActivity < LeaseGrace)
+            else if (step == LeaseStep.Hold)
             {
                 TouchVm(instanceId, "holding", held.Generation);
                 log.LogInformation("instance {id} holds lease {l}; nothing queued yet, holding", instanceId, held.AffinityLabel);
@@ -979,8 +1028,15 @@ app.MapPost("/vm/jit", async (HttpRequest r) =>
             }
             else
             {
-                log.LogInformation("instance {id} releasing finished lease {l}", instanceId, held.AffinityLabel);
+                log.LogInformation("instance {id} releasing finished lease {l} (run {s})", instanceId, held.AffinityLabel, heldRunStatus ?? "status unknown");
                 ReleaseLocked(held);
+                // A completed run has no job left: queued entries of it are lost webhooks.
+                if (heldRunStatus == "completed")
+                {
+                    foreach (var kv in ledger.Where(kv => kv.Value.AffinityLabel == held.AffinityLabel).ToList())
+                        ledger.TryRemove(kv.Key, out _);
+                    SaveLedger();
+                }
             }
         }
 
@@ -1020,6 +1076,7 @@ app.MapPost("/vm/jit", async (HttpRequest r) =>
     }
 
     var jitLabels = lease is null ? new[] { ciLabel } : new[] { agentLabel, lease.AffinityLabel };
+    await RemoveDeadRegistrations($"i{instanceId}-");
     var jit = await MintJit($"i{instanceId}-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}", jitLabels);
     if (jit is null) return Results.StatusCode(502);
     TouchVm(instanceId, "runner-starting", lease?.Generation);
@@ -1234,16 +1291,31 @@ _ = Task.Run(async () =>
                         }
                     }
                 }
-                // A VM with a heartbeat but no lease that went silent with no runner is a zombie
-                // too (stuck before it ever claimed work). Delete it so capacity is reclaimed.
+                // Every running VM is judged, leased or not, with or without a heartbeat: a VM whose
+                // runner is neither busy nor online is dead when it never sent a heartbeat, when
+                // its heartbeat went stale, or when it has been starting a runner past StartLimit.
+                // It is deleted (never while its runner is busy) and its lease released, so the
+                // fleet's VMs are the ones that can serve.
+                foreach (var gone in vmFirstSeen.Keys.Where(k => !alive.Contains(k)).ToList()) vmFirstSeen.TryRemove(gone, out _);
                 foreach (var (vm, h) in vmHeartbeat.ToList())
+                    if (!alive.Contains(vm)) vmHeartbeat.TryRemove(vm, out _);
+                if (runnerList is not null)
                 {
-                    if (leasesByVm.ContainsKey(vm)) continue;
-                    if (!alive.Contains(vm)) { vmHeartbeat.TryRemove(vm, out _); continue; }
-                    if (runnerList is not null && now - h.Last > HeartbeatStale && !online.Any(n => n.StartsWith($"i{vm}-")))
+                    foreach (var inst in (await Instances()).Where(i => i.State == "Succeeded"))
                     {
-                        if (await DeleteUnlessBusy(vm, "zombie: heartbeat stale, no runner"))
+                        var vm = inst.Id;
+                        var seen = vmFirstSeen.GetOrAdd(vm, now);
+                        var hb = vmHeartbeat.TryGetValue(vm, out var h) ? h : null;
+                        var why = ScalerRules.DeadVm(online.Any(n => n.StartsWith($"i{vm}-")), RunsJob(runnerList, vm), now - seen,
+                                                    hb is null ? null : now - hb.Last, hb?.State, hb is null ? TimeSpan.Zero : now - hb.StateSince,
+                                                    HeartbeatStale, SilentLimit, StartLimit);
+                        if (why is null) continue;
+                        if (await DeleteUnlessBusy(vm, $"dead VM: {why}"))
+                        {
+                            lock (leaseLock) if (leasesByVm.TryGetValue(vm, out var held)) ReleaseLocked(held);
                             vmHeartbeat.TryRemove(vm, out _);
+                            vmFirstSeen.TryRemove(vm, out _);
+                        }
                     }
                 }
             }

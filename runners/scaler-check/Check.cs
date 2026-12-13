@@ -41,5 +41,33 @@ foreach (var c in cases["ciMaxVms"]!.AsArray())
     var got = ScalerRules.CiMaxVms(c!["setting"]?.GetValue<string>(), c["max"]!.GetValue<int>());
     Check(got == c["expect"]!.GetValue<int>(), $"ciMaxVms: {c["why"]}: got {got}");
 }
+foreach (var c in cases["agentCap"]!.AsArray())
+{
+    var got = ScalerRules.AgentCap(c!["max"]!.GetValue<int>(), c["reserved"]!.GetValue<int>(), c["ci"]!.GetValue<int>(), c["perVm"]!.GetValue<int>(), c["ciMax"]!.GetValue<int>());
+    Check(got == c["expect"]!.GetValue<int>(), $"agentCap: {c["why"]}: got {got}");
+}
+foreach (var c in cases["leaseAction"]!.AsArray())
+{
+    var got = ScalerRules.LeaseAction(c!["queued"]!.GetValue<bool>(), c["running"]!.GetValue<bool>(), TimeSpan.FromMinutes(c["since"]!.GetValue<int>()),
+                                    TimeSpan.FromMinutes(c["grace"]!.GetValue<int>()), c["run"]?.GetValue<string>()).ToString();
+    Check(got == c["expect"]!.GetValue<string>(), $"leaseAction: {c["why"]}: got {got}");
+}
+foreach (var c in cases["superseded"]!.AsArray())
+{
+    var regs = c!["runners"]!.AsArray().Select(r => new RunnerRecord(r!["id"]!.GetValue<long>(), r["name"]!.GetValue<string>(), r["status"]!.GetValue<string>(),
+                                                                       r["busy"]!.GetValue<bool>(), r["labels"]!.AsArray().Select(l => l!.GetValue<string>()).ToList()));
+    var got = ScalerRules.SupersededRegistrations(regs, c["prefix"]!.GetValue<string>()).Select(r => r.Id).ToList();
+    var want = c["expect"]!.AsArray().Select(x => x!.GetValue<long>()).ToList();
+    Check(got.SequenceEqual(want), $"superseded: {c["why"]}: got [{string.Join(",", got)}]");
+}
+foreach (var c in cases["deadVm"]!.AsArray())
+{
+    TimeSpan M(string k) => TimeSpan.FromMinutes(c![k]!.GetValue<int>());
+    var got = ScalerRules.DeadVm(c!["online"]!.GetValue<bool>(), c["busy"]!.GetValue<bool>(), M("seen"),
+                               c["hb"] is null ? null : M("hb"), c["state"]?.GetValue<string>(), M("stateFor"),
+                               TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(5));
+    var want = c["expect"]?.GetValue<string>();
+    Check(got == want, $"deadVm: {c["why"]}: got {got ?? "null"}");
+}
 Console.WriteLine($"scaler rules: {passed} passed, {failures} failed");
 return failures == 0 ? 0 : 1;

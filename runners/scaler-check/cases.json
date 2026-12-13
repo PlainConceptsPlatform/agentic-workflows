@@ -13,7 +13,10 @@
     { "why": "the prefix of a live VM does not protect a VM with a longer id", "runners": [{"id": 9, "name": "i12-1700000000", "status": "offline", "busy": false, "labels": ["self-hosted", "Linux", "agents-arc"]}], "live": ["i1-"], "limit": 15, "max": 10, "expect": [9] },
     { "why": "an attack runner whose VM is gone is removed", "runners": [{"id": 10, "name": "a2-1700000000", "status": "offline", "busy": false, "labels": ["self-hosted", "agents-aw"]}], "live": ["i2-"], "limit": 15, "max": 10, "expect": [10] },
     { "why": "one sweep removes no more than the cap", "runners": [{"id": 11, "name": "i7-1", "status": "offline", "busy": false, "labels": ["self-hosted", "Linux", "agents-arc"]}, {"id": 12, "name": "i8-1", "status": "offline", "busy": false, "labels": ["self-hosted", "Linux", "agents-arc"]}, {"id": 13, "name": "i9-1", "status": "offline", "busy": false, "labels": ["self-hosted", "Linux", "agents-arc"]}], "live": [], "limit": 15, "max": 2, "expect": [11, 12] },
-    { "why": "a cap of 0 turns the sweep off", "runners": [{"id": 14, "name": "i7-1", "status": "offline", "busy": false, "labels": ["self-hosted", "Linux", "agents-arc"]}], "live": [], "limit": 15, "max": 0, "expect": [] }
+    { "why": "a cap of 0 turns the sweep off", "runners": [{"id": 14, "name": "i7-1", "status": "offline", "busy": false, "labels": ["self-hosted", "Linux", "agents-arc"]}], "live": [], "limit": 15, "max": 0, "expect": [] },
+    { "why": "a live VM's registration it has replaced is removed", "runners": [{"id": 21, "name": "i3-100", "status": "offline", "busy": false, "labels": ["self-hosted", "agents-aw"]}, {"id": 22, "name": "i3-200", "status": "online", "busy": false, "labels": ["self-hosted", "agents-aw"]}], "live": ["i3-"], "limit": 15, "max": 10, "expect": [21] },
+    { "why": "a live VM's newest registration is kept even when offline", "runners": [{"id": 23, "name": "i3-200", "status": "offline", "busy": false, "labels": ["self-hosted", "agents-aw"]}], "live": ["i3-"], "limit": 15, "max": 10, "expect": [] },
+    { "why": "a replaced registration that is busy is kept", "runners": [{"id": 24, "name": "i3-100", "status": "offline", "busy": true, "labels": ["self-hosted", "agents-aw"]}, {"id": 25, "name": "i3-200", "status": "offline", "busy": false, "labels": ["self-hosted", "agents-aw"]}], "live": ["i3-"], "limit": 15, "max": 10, "expect": [] }
   ],
   "ciTier": [
     { "why": "no demand, no VM", "demand": 0, "perVm": 4, "ciMax": 6, "expect": 0 },
@@ -30,5 +33,35 @@
     { "why": "a lower value wins", "setting": "4", "max": 10, "expect": 4 },
     { "why": "never more than MAX_VMS", "setting": "20", "max": 10, "expect": 10 },
     { "why": "never below 0", "setting": "-1", "max": 10, "expect": 0 }
+  ],
+  "agentCap": [
+    { "why": "no CI queued: agents may use every VM", "max": 10, "reserved": 0, "ci": 0, "perVm": 2, "ciMax": 10, "expect": 10 },
+    { "why": "CI queued: CI keeps its tier, agents get the rest", "max": 10, "reserved": 0, "ci": 5, "perVm": 2, "ciMax": 10, "expect": 7 },
+    { "why": "the reserve is a floor of the CI share", "max": 10, "reserved": 2, "ci": 1, "perVm": 2, "ciMax": 10, "expect": 8 },
+    { "why": "CI_MAX_VMS bounds the CI share", "max": 10, "reserved": 0, "ci": 40, "perVm": 2, "ciMax": 6, "expect": 4 },
+    { "why": "a CI burst past the fleet leaves no new lease", "max": 10, "reserved": 0, "ci": 40, "perVm": 2, "ciMax": 10, "expect": 0 }
+  ],
+  "leaseAction": [
+    { "why": "a queued job of the run is served", "queued": true, "running": false, "since": 30, "grace": 10, "run": "in_progress", "expect": "Serve" },
+    { "why": "a completed run is released even with a queued entry left (a lost webhook)", "queued": true, "running": false, "since": 1, "grace": 10, "run": "completed", "expect": "Release" },
+    { "why": "a running job of the run is waited for", "queued": false, "running": true, "since": 30, "grace": 10, "run": "in_progress", "expect": "Hold" },
+    { "why": "between two jobs, within the grace, the lease is held", "queued": false, "running": false, "since": 3, "grace": 10, "run": null, "expect": "Hold" },
+    { "why": "a completed run frees its VM at once, inside the grace", "queued": false, "running": false, "since": 1, "grace": 10, "run": "completed", "expect": "Release" },
+    { "why": "past the grace with nothing to do, the lease is released", "queued": false, "running": false, "since": 11, "grace": 10, "run": null, "expect": "Release" }
+  ],
+  "superseded": [
+    { "why": "every registration of the VM that is not running a job goes", "prefix": "i5-", "runners": [{"id": 1, "name": "i5-100", "status": "offline", "busy": false, "labels": ["self-hosted", "agents-aw", "affinity-1-2-1"]}, {"id": 2, "name": "i5-200", "status": "online", "busy": false, "labels": ["self-hosted", "agents-aw", "affinity-1-2-1"]}, {"id": 3, "name": "i5-300", "status": "online", "busy": true, "labels": ["self-hosted", "agents-aw", "affinity-1-2-1"]}, {"id": 4, "name": "i6-100", "status": "offline", "busy": false, "labels": ["self-hosted", "agents-aw", "affinity-1-2-1"]}, {"id": 5, "name": "i55-100", "status": "offline", "busy": false, "labels": ["self-hosted", "agents-aw", "affinity-1-2-1"]}], "expect": [1, 2] },
+    { "why": "a VM with no registration has nothing to remove", "prefix": "i5-", "runners": [{"id": 4, "name": "i6-100", "status": "offline", "busy": false, "labels": ["self-hosted", "agents-aw", "affinity-1-2-1"]}], "expect": [] }
+  ],
+  "deadVm": [
+    { "why": "a busy runner is never dead", "online": false, "busy": true, "seen": 60, "hb": 60, "state": "runner-running", "stateFor": 60, "expect": null },
+    { "why": "an online runner is not dead", "online": true, "busy": false, "seen": 60, "hb": 60, "state": "runner-starting", "stateFor": 60, "expect": null },
+    { "why": "no heartbeat yet, still booting", "online": false, "busy": false, "seen": 4, "hb": null, "state": null, "stateFor": 0, "expect": null },
+    { "why": "no heartbeat since it booted", "online": false, "busy": false, "seen": 11, "hb": null, "state": null, "stateFor": 0, "expect": "no heartbeat since it booted" },
+    { "why": "a stale heartbeat and no runner", "online": false, "busy": false, "seen": 60, "hb": 3, "state": "idle", "stateFor": 3, "expect": "heartbeat stale, no runner" },
+    { "why": "starting a runner past the start limit", "online": false, "busy": false, "seen": 60, "hb": 0, "state": "runner-starting", "stateFor": 6, "expect": "no live runner past the start timeout" },
+    { "why": "starting a runner within the start limit", "online": false, "busy": false, "seen": 60, "hb": 0, "state": "runner-starting", "stateFor": 2, "expect": null },
+    { "why": "a VM holding its lease between jobs is alive", "online": false, "busy": false, "seen": 60, "hb": 0, "state": "holding", "stateFor": 30, "expect": null },
+    { "why": "an idle VM waiting for work is alive", "online": false, "busy": false, "seen": 60, "hb": 0, "state": "idle", "stateFor": 4, "expect": null }
   ]
 }
