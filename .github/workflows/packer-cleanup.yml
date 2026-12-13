@@ -45,6 +45,7 @@ jobs:
           vmss=$(az vmss show -g "$RG" -n agentrunner-vmss-01 -o json | tr 'A-Z' 'a-z')
           for s in $SUFFIXES; do
             if echo "$vmss" | grep -q "$s"; then echo "::error::the VMSS references $s"; exit 1; fi
+            if ! az vm show -g "$RG" -n "pkrvm$s" -o none 2>/dev/null; then echo "pkrvm$s: already gone"; continue; fi
             power=$(az vm get-instance-view -g "$RG" -n "pkrvm$s" --query "instanceView.statuses[?starts_with(code,'PowerState/')].code | [0]" -o tsv)
             echo "pkrvm$s: $power"
             [ "$power" = "PowerState/deallocated" ] || { echo "::error::pkrvm$s is not deallocated"; exit 1; }
@@ -56,13 +57,18 @@ jobs:
           sub=$(az account show --query id -o tsv)
           echo "::add-mask::$sub"
           base="/subscriptions/$sub/resourceGroups/$RG/providers"
-          del() { echo "deleting ${1##*/}"; az resource delete --ids "$1" -o none; }
+          # A resource that is already gone (an earlier run deleted it) is skipped, so the step can run again.
+          del() {
+            if ! az resource show --ids "$1" -o none 2>/dev/null; then echo "already gone ${1##*/}"; return 0; fi
+            echo "deleting ${1##*/}"; az resource delete --ids "$1" -o none
+          }
           for s in $SUFFIXES; do del "$base/Microsoft.Compute/virtualMachines/pkrvm$s"; done
           for s in $SUFFIXES; do del "$base/Microsoft.Compute/disks/pkros$s"; done
           for s in $SUFFIXES; do del "$base/Microsoft.Network/networkInterfaces/pkrni$s"; done
           for s in $SUFFIXES; do del "$base/Microsoft.Network/publicIPAddresses/pkrip$s"; done
-          for s in $SUFFIXES; do del "$base/Microsoft.Network/networkSecurityGroups/pkrsg$s"; done
+          # A VNet's subnet holds its NSG, so the VNets go first.
           for s in $SUFFIXES; do del "$base/Microsoft.Network/virtualNetworks/pkrvn$s"; done
+          for s in $SUFFIXES; do del "$base/Microsoft.Network/networkSecurityGroups/pkrsg$s"; done
 
       - name: What is left
         if: always()
