@@ -69,10 +69,12 @@ jobs:
       # The Bicep ships WATCH_REPOS empty so the app discovers the org's repos. A zip
       # deploy keeps the previous app settings, so the setting is applied here; without
       # this the deployed code keeps polling whatever list production had.
+      # MAX_VMS and CI_JOBS_PER_VM are pinned here too: a fleet ceiling of 10 VMs, and one VM
+      # per 2 queued CI jobs.
       - name: Apply app settings
         run: |
           az webapp config appsettings set -g agentrunner-pro-rg-01 -n agentrunner-scaler-01 \
-            --settings WATCH_REPOS="" -o none
+            --settings WATCH_REPOS="" MAX_VMS=10 CI_JOBS_PER_VM=2 -o none
 
       - name: Health check
         env:
