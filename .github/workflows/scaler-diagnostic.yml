@@ -88,8 +88,12 @@ jobs:
       - name: Easy Auth paths (read only)
         continue-on-error: true
         run: |
-          az webapp auth show -g agentrunner-pro-rg-01 -n agentrunner-scaler-01 \
-            --query "{enabled:properties.platform.enabled,requireAuthentication:properties.globalValidation.requireAuthentication,unauthenticated:properties.globalValidation.unauthenticatedClientAction,excludedPaths:properties.globalValidation.excludedPaths}" -o json
+          sub=$(az account show --query id -o tsv); echo "::add-mask::$sub"
+          base="https://management.azure.com/subscriptions/$sub/resourceGroups/agentrunner-pro-rg-01/providers/Microsoft.Web/sites/agentrunner-scaler-01/config"
+          echo "== authsettingsV2 =="
+          az rest --method get --url "$base/authsettingsV2?api-version=2023-01-01" --query "{platform:properties.platform.enabled,globalValidation:properties.globalValidation}" -o json
+          echo "== authsettings (classic) =="
+          az rest --method post --url "$base/authsettings/list?api-version=2023-01-01" --query "{enabled:properties.enabled,unauthenticated:properties.unauthenticatedClientAction}" -o json
 
       - name: Boot logs (read only)
         continue-on-error: true
