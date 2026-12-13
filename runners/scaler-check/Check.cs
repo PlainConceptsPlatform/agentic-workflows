@@ -85,6 +85,32 @@ foreach (var c in cases["stuckCreating"]!.AsArray())
     var got = ScalerRules.StuckCreating(c!["state"]!.GetValue<string>(), TimeSpan.FromMinutes(c["for"]!.GetValue<int>()), TimeSpan.FromMinutes(10));
     Check(got == c["expect"]!.GetValue<bool>(), $"stuckCreating: {c["why"]}: got {got}");
 }
+// The job loop's state file, written as set_state writes it, read back as heartbeat.sh reads it.
+{
+    var initPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(args[0]))!, "..", "cloud-init.yaml");
+    var init = File.ReadAllText(initPath);
+    var w = System.Text.RegularExpressions.Regex.Match(init, @"printf '(state=[^']*)' ""\$1"" ""\$GEN"" > ""\$STATE_FILE""");
+    Check(w.Success, "cloud-init: set_state writes the state file with printf");
+    var fmt = w.Groups[1].Value;
+    var first = fmt.IndexOf("%s", StringComparison.Ordinal);
+    fmt = fmt[..first] + "runner-running" + fmt[(first + 2)..];
+    var second = fmt.IndexOf("%s", StringComparison.Ordinal);
+    var file = (fmt[..second] + "42" + fmt[(second + 2)..]).Replace("\\n", "\n");
+    string? Read(string key)
+    {
+        Check(init.Contains($"{key}=$(sed -n 's/^{key}=//p' \"$STATE_FILE\""), $"cloud-init: heartbeat.sh reads {key} with ^{key}=");
+        return file.Split('\n').FirstOrDefault(l => l.StartsWith(key + "="))?[(key.Length + 1)..];
+    }
+    Check(Read("state") == "runner-running", $"cloud-init: the heartbeat reads the state alone, got {Read("state")}");
+    Check(Read("gen") == "42", $"cloud-init: the heartbeat reads the generation, got {Read("gen") ?? "nothing"}");
+}
+foreach (var c in cases["rollNow"]!.AsArray())
+{
+    var got = ScalerRules.RollNow(c!["on"]!.GetValue<bool>(), c["latest"]!.GetValue<bool>(), c["leased"]!.GetValue<bool>(),
+                          c["notReady"]!.GetValue<int>(), c["newSilent"]!.GetValue<int>(),
+                          TimeSpan.FromMinutes(c["since"]!.GetValue<int>()), TimeSpan.FromMinutes(3));
+    Check(got == c["expect"]!.GetValue<bool>(), $"rollNow: {c["why"]}: got {got}");
+}
 foreach (var c in cases["vmOfRunner"]!.AsArray())
 {
     var got = ScalerRules.VmOfRunner(c!["name"]?.GetValue<string>());

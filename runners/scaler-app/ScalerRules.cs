@@ -160,6 +160,18 @@ public static class ScalerRules
     public static bool StuckCreating(string state, TimeSpan inStateFor, TimeSpan limit) =>
         state is "Creating" or "Updating" && inStateFor > limit;
 
+    /// <summary>
+    /// Whether a VM that asks for work is retired so the scale set replaces it with one on the latest
+    /// model (a new cloud-init or image). Only a VM asking for work is judged, so it has no job and no
+    /// runner. It must hold no lease, no instance may be on its way in or out (Creating, Updating,
+    /// Deleting), every VM already on the latest model must have checked in, and the last such retirement
+    /// must be at least <paramref name="gap"/> ago. So VMs roll one at a time, each after the one before
+    /// came back healthy, and a busy VM is never touched.
+    /// </summary>
+    public static bool RollNow(bool rollOn, bool latestModel, bool leased, int instancesNotReady, int newSilent,
+                               TimeSpan sinceLastRoll, TimeSpan gap) =>
+        rollOn && !latestModel && !leased && instancesNotReady == 0 && newSilent == 0 && sinceLastRoll >= gap;
+
     /// <summary>The VM instance id of a main-pool runner name ("i12-1700000000" gives "12"), or null.</summary>
     public static string? VmOfRunner(string? name) =>
         name is not null && name.StartsWith('i') && IsVmRunnerName(name) ? name[1..name.IndexOf('-')] : null;

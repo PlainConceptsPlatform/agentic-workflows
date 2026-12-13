@@ -1,0 +1,74 @@
+name: VMSS model
+# Dispatch only, and only with confirm=update-vmss-model. Puts runners/cloud-init.yaml into the
+# scale set's model, with the scaler's own VM token, and turns on boot diagnostics (managed
+# storage). No running VM changes: the scaler rolls idle VMs to the new model one at a time
+# (ROLL_TO_LATEST), never a VM with a job. It stops unless the scale set runs a gallery image,
+# which this slim cloud-init needs. The token is masked and never written to the log.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type update-vmss-model to apply
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vmss-model
+  cancel-in-progress: false
+
+jobs:
+  model:
+    name: Update the VMSS model
+    if: ${{ inputs.confirm == 'update-vmss-model' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure login
+        env:
+          AZ_CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          AZ_CLIENT_SECRET: ${{ secrets.SECRET_ID }}
+          AZ_TENANT_ID: ${{ secrets.TENANT_ID }}
+        run: az login --service-principal -u "$AZ_CLIENT_ID" -p "$AZ_CLIENT_SECRET" --tenant "$AZ_TENANT_ID" -o none
+
+      - name: Check the image
+        run: |
+          set -euo pipefail
+          img=$(az vmss show -g agentrunner-pro-rg-01 -n agentrunner-vmss-01 --query virtualMachineProfile.storageProfile.imageReference.id -o tsv)
+          echo "image: ${img##*/galleries/}"
+          case "$img" in
+            */galleries/*) ;;
+            *) echo "::error::the scale set does not run a gallery image; this cloud-init needs the baked image"; exit 1 ;;
+          esac
+
+      - name: Update the model
+        run: |
+          set -euo pipefail
+          tok=$(az webapp config appsettings list -g agentrunner-pro-rg-01 -n agentrunner-scaler-01 --query "[?name=='VM_TOKEN'].value | [0]" -o tsv)
+          echo "::add-mask::$tok"
+          [ -n "$tok" ] || { echo "::error::the scaler has no VM_TOKEN"; exit 1; }
+          umask 077
+          out="$RUNNER_TEMP/cloud-init.rendered.yaml"
+          TOK="$tok" python3 -c 'import os,sys; t=open(sys.argv[1]).read(); assert "__VM_TOKEN__" in t; sys.stdout.write(t.replace("__VM_TOKEN__", os.environ["TOK"]))' runners/cloud-init.yaml > "$out"
+          if grep -q '__VM_TOKEN__' "$out"; then echo "::error::token not substituted"; exit 1; fi
+          az vmss update -g agentrunner-pro-rg-01 -n agentrunner-vmss-01 \
+            --set virtualMachineProfile.osProfile.customData="$(base64 -w0 "$out")" \
+            --set virtualMachineProfile.diagnosticsProfile.bootDiagnostics.enabled=true \
+            -o none
+          rm -f "$out"
+          echo "model updated: cloud-init from $(git rev-parse --short HEAD), boot diagnostics on"
+
+      - name: Report
+        continue-on-error: true
+        run: |
+          az vmss show -g agentrunner-pro-rg-01 -n agentrunner-vmss-01 \
+            --query "{capacity:sku.capacity,bootDiagnostics:virtualMachineProfile.diagnosticsProfile.bootDiagnostics.enabled,upgradePolicy:upgradePolicy.mode}" -o table
+          az vmss list-instances -g agentrunner-pro-rg-01 -n agentrunner-vmss-01 \
+            --query "[].{id:instanceId,state:provisioningState,latestModel:latestModelApplied}" -o table
+
+      - name: Azure logout
+        if: always()
+        run: az logout || true

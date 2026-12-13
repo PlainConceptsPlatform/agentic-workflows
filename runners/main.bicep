@@ -88,6 +88,8 @@ resource vmss 'Microsoft.Compute/virtualMachineScaleSets@2024-03-01' = {
     overprovision: false
     upgradePolicy: { mode: 'Manual' }
     virtualMachineProfile: {
+      // Boot diagnostics with managed storage: the serial log of a VM that hangs in Creating.
+      diagnosticsProfile: { bootDiagnostics: { enabled: true } }
       osProfile: {
         computerNamePrefix: 'agent'
         adminUsername: 'azureuser'

@@ -13,6 +13,7 @@ on:
     paths:
       - 'runners/scaler-app/**'
       - 'runners/scaler-check/**'
+      - 'runners/cloud-init.yaml'
       - '.github/workflows/build-scaler.yml'
   workflow_dispatch:
 

@@ -66,6 +66,12 @@ app rides on for free.
   runner seen online or named by a job event), or when a runner it was given 5 minutes ago never
   came up. A busy or online runner always keeps its VM. An instance still Creating or Updating
   after 10 minutes is deleted and replaced.
+- Roll to the latest model: a VM on an older model that asks for work and holds no lease is
+  retired (409), one at a time, only when no instance is being created, updated or deleted, every
+  VM on the latest model has checked in, and the last roll was 3 or more minutes ago. A VM asking
+  for work has no job, so no job is lost. `ROLL_TO_LATEST=false` turns it off. The model itself
+  (cloud-init and boot diagnostics) is set by the dispatch-only `vmss-model.yml`
+  (confirm `update-vmss-model`).
 - Every reconcile pass lists the queued and in-progress runs of the watched repos (3 pages of
   100 each) and adds any queued fleet job the ledger is missing, so a missed webhook never
   orphans a run.

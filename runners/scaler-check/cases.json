@@ -106,5 +106,14 @@
     { "why": "an attack runner is not a main-pool VM", "name": "a17-1797190295", "expect": null },
     { "why": "a runner the scaler did not name", "name": "ubuntu-latest-123", "expect": null },
     { "why": "no runner yet", "name": null, "expect": null }
+  ],
+  "rollNow": [
+    { "why": "an idle VM on an old model rolls", "on": true, "latest": false, "leased": false, "notReady": 0, "newSilent": 0, "since": 10, "expect": true },
+    { "why": "a VM on the latest model stays", "on": true, "latest": true, "leased": false, "notReady": 0, "newSilent": 0, "since": 10, "expect": false },
+    { "why": "a VM holding a lease stays", "on": true, "latest": false, "leased": true, "notReady": 0, "newSilent": 0, "since": 10, "expect": false },
+    { "why": "one at a time: an instance is still being created", "on": true, "latest": false, "leased": false, "notReady": 1, "newSilent": 0, "since": 10, "expect": false },
+    { "why": "the last replacement has not checked in yet", "on": true, "latest": false, "leased": false, "notReady": 0, "newSilent": 1, "since": 10, "expect": false },
+    { "why": "too soon after the last roll", "on": true, "latest": false, "leased": false, "notReady": 0, "newSilent": 0, "since": 1, "expect": false },
+    { "why": "rolling turned off", "on": false, "latest": false, "leased": false, "notReady": 0, "newSilent": 0, "since": 10, "expect": false }
   ]
 }

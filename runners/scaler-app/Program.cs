@@ -104,6 +104,12 @@ var SilentLimit    = TimeSpan.FromMinutes(10);
 var StartLimit     = TimeSpan.FromMinutes(5);
 // An instance still Creating or Updating this long is stuck: it is deleted so the scale set makes a new one.
 var CreateLimit    = TimeSpan.FromMinutes(10);
+// Roll to the latest model: a VM on an older model (cloud-init or image) that asks for work while idle
+// is retired, one at a time, and the scale set replaces it. ROLL_TO_LATEST=false turns it off.
+var RollToLatest = !string.Equals(Environment.GetEnvironmentVariable("ROLL_TO_LATEST"), "false", StringComparison.OrdinalIgnoreCase);
+var RollGap = TimeSpan.FromMinutes(3);
+var rolledAt = DateTimeOffset.MinValue;
+var rollLock = new object();
 // Contact from each VM (a heartbeat, a request for work, its runner seen online or named by a job
 // event), when each VM was last given a runner, and whether that runner has been seen since.
 var vmContact     = new ConcurrentDictionary<string, DateTimeOffset>();
@@ -275,6 +281,33 @@ async Task<string> ArmRead(string url)
     var text = await resp.Content.ReadAsStringAsync();
     armReads[url] = (now, text);
     return text;
+}
+
+// The instances not on the scale set's latest model.
+async Task<HashSet<string>> OutdatedInstances()
+{
+    var node = JsonNode.Parse(await ArmRead($"{vmssUrl}/virtualMachines?api-version={ArmApi}"))!;
+    return (node["value"] as JsonArray ?? [])
+        .Where(v => v?["properties"]?["latestModelApplied"]?.GetValue<bool>() == false)
+        .Select(v => v!["instanceId"]!.GetValue<string>())
+        .ToHashSet();
+}
+
+// Whether this idle VM, asking for work, is retired so that a VM on the latest model replaces it.
+async Task<bool> ShouldRoll(string vm)
+{
+    if (!RollToLatest || leasesByVm.ContainsKey(vm)) return false;
+    var instances = await Instances();
+    var outdated = await OutdatedInstances();
+    var notReady = instances.Count(i => i.State is "Creating" or "Updating" or "Deleting");
+    var newSilent = instances.Count(i => i.State == "Succeeded" && !outdated.Contains(i.Id) && !vmContact.ContainsKey(i.Id));
+    lock (rollLock)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (!ScalerRules.RollNow(true, !outdated.Contains(vm), false, notReady, newSilent, now - rolledAt, RollGap)) return false;
+        rolledAt = now;
+        return true;
+    }
 }
 
 // A runner of a VM was seen (online, or named by a job event): the VM is alive and its runner came up.
@@ -1075,6 +1108,12 @@ app.MapPost("/vm/jit", async (HttpRequest r) =>
     var known = (await Instances()).Any(i => i.Id == instanceId);
     // A VM newer than the cached instance list: read the list again, unless Azure is throttling.
     if (!known && DateTimeOffset.UtcNow >= armBackoffUntil) { armReads.Clear(); known = (await Instances()).Any(i => i.Id == instanceId); }
+    // An idle VM on an old model is retired (409 makes its job loop retire), and a new one replaces it.
+    if (known && await ShouldRoll(instanceId))
+    {
+        log.LogWarning("instance {id} is idle on an old model; retiring it so the scale set replaces it", instanceId);
+        return Results.StatusCode(409);
+    }
     if (!known) { log.LogWarning("jit request from unknown instance {id}", instanceId); return Results.Unauthorized(); }
 
     // A VM asks for work. Under the lease lock we decide: serve this VM's own run (or hold

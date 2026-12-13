@@ -51,7 +51,9 @@ write_files:
 
       # Publish the current phase for the independent heartbeat process to report.
       set_state() {
-        printf 'state=%s gen=%s\n' "$1" "$GEN" > "$STATE_FILE" 2>/dev/null || true
+        # One key per line: heartbeat.sh reads each with ^key=. On one line the generation was
+        # never read, every heartbeat sent 0, and the scaler refused a leased VM's heartbeat (409).
+        printf 'state=%s\ngen=%s\n' "$1" "$GEN" > "$STATE_FILE" 2>/dev/null || true
       }
 
       # Every external command goes through this so none can block the loop forever.
