@@ -82,6 +82,16 @@ jobs:
           az webapp config appsettings set -g agentrunner-pro-rg-01 -n agentrunner-scaler-01 \
             --settings WATCH_REPOS="" MAX_VMS=10 CI_JOBS_PER_VM=2 -o none
 
+      - name: Capacity report (read only)
+        continue-on-error: true
+        run: |
+          az vmss list --query "[].{name:name,rg:resourceGroup,sku:sku.name,capacity:sku.capacity,location:location}" -o table
+          for loc in $(az vmss list --query "[].location" -o tsv | sort -u); do
+            echo "== vCPU usage in $loc =="
+            az vm list-usage -l "$loc" --query "[?currentValue>\`0\` || contains(name.localizedValue,'Total Regional')].{quota:name.localizedValue,used:currentValue,limit:limit}" -o table
+          done
+          az monitor activity-log list -g agentrunner-pro-rg-01 --offset 6h --status Failed --query "[].{time:eventTimestamp,op:operationName.localizedValue,msg:properties.statusMessage}" -o json | head -c 3000 || true
+
       - name: Health check
         env:
           VM_TOKEN: ${{ secrets.VM_TOKEN }}
